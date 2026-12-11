@@ -4,9 +4,9 @@ import { parseItemRef } from "../core/browse.js";
 import { formatVariations, timeLeft } from "../core/format.js";
 import { isVariationGroup, readItem } from "../core/item.js";
 import { INPUTS } from "../core/descriptions.js";
-import { itemLink, money } from "../core/types.js";
+import { clip, itemLink, money } from "../core/types.js";
 import { ebayClient } from "../ebay/node.js";
-import { runChecks, SEARCH_RULES, searchMatches } from "../watch/check.js";
+import { runChecks, searchMatches } from "../watch/check.js";
 import { addWatch, ItemWatch, readStore, removeWatch, Watch, WATCHLIST_PATH, WatchEvent } from "../watch/store.js";
 import { reply } from "./result.js";
 
@@ -58,12 +58,12 @@ async function watchItem(item: string, target?: number): Promise<string> {
     target,
     addedAt: now,
     status: "active",
-    lastPrice: s.price,
     lastShipping: s.shipping,
     lastTotal: total,
     baseTotal: total,
     targetMet,
     auctionOnly: s.auctionOnly,
+    original: s.original,
     lastCheck: now,
     history: [{ t: now, total }],
   });
@@ -76,7 +76,7 @@ async function watchItem(item: string, target?: number): Promise<string> {
   } else {
     if (targetMet) out += `, which is ALREADY at or below your ${money(target!)} target`;
     else if (target !== undefined) out += `. You'll be alerted at ${money(target)} or less`;
-    out += ". You'll also be alerted if the price drops by $1 or more, or if it sells.";
+    out += `. You'll also be alerted if the price drops by $1 or more, ${s.auction ? "in the last hour of the auction, " : ""}or if it sells.`;
   }
   if (s.shipping === null) out += "\neBay didn't quote shipping, so totals leave it out. Setting EBAY_ZIP usually fixes that.";
   return out;
@@ -129,12 +129,12 @@ export function registerWatchTools(server: McpServer): void {
           categoryId: a.category_id,
         };
         const now = new Date().toISOString();
-        const { matches } = await searchMatches(ebayClient(), spec);
-        const { watch } = addWatch({ kind: "search", ...spec, addedAt: now, lastCheck: now, seen: matches.map((l) => l.itemId), rules: SEARCH_RULES });
+        const { matches, rules } = await searchMatches(ebayClient(), spec);
+        const { watch } = addWatch({ kind: "search", ...spec, addedAt: now, lastCheck: now, seen: matches.map((l) => l.itemId), rules });
         const cheapest = [...matches]
           .sort((x, y) => x.total - y.total)
           .slice(0, 5)
-          .map((l) => `- ${money(l.total)}${l.shippingCost === null ? " + unknown shipping" : ""} ${l.title.slice(0, 80)}\n  ${l.link}`);
+          .map((l) => `- ${money(l.total)}${l.shippingCost === null ? " + unknown shipping" : ""} ${clip(l.title, 80)}\n  ${l.link}`);
         return (
           `Saved search (${watch.id}). ${matches.length} listings match right now (not alerted).` +
           `${cheapest.length ? `\nCheapest current matches:\n${cheapest.join("\n")}` : ""}\nFrom now on, new matches will be alerted.`
@@ -180,9 +180,9 @@ export function registerWatchTools(server: McpServer): void {
       inputSchema: { id: z.string().trim().optional().describe("Only check this watch id") },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     },
-    (a) =>
+    (a, { signal }) =>
       reply(async () => {
-        const r = await runChecks(ebayClient, { onlyId: a.id });
+        const r = await runChecks(ebayClient, { onlyId: a.id, signal });
         if (!r) return "Another check is running right now. Try again in a minute.";
         const errors = r.errors.length ? `\n\nCouldn't check:\n${r.errors.map((e) => `- ${e}`).join("\n")}` : "";
         return `Checked ${r.checked} watch(es).\n\n${r.events.length ? formatEvents(r.events) : "No changes."}${errors}`;

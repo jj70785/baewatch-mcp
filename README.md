@@ -17,7 +17,7 @@ Runs on your own computer (Claude Code, Claude Desktop, Hermes), or on claude.ai
 | `ebay_status` | Check whether credentials are configured (no API call) |
 | `test_ebay_connection` | Live check: gets a token and runs a 1-result search |
 | `search_active` | Search current listings: condition, price range, category, sort, Buy It Now / auction, shipping, seller feedback, bids and time left |
-| `price_check` | Market price from up to 100 comps in the item's own category, without parts, accessories, broken or locked units and outliers; split by condition; compares an asking price |
+| `price_check` | Market price from up to 100 comps whose titles name the exact item, with parts, accessories, broken or locked units and outliers filtered out; shows the median per condition; compares an asking price |
 | `item_details` | Vet one listing: item specifics, condition notes, seller, ship-from, returns, quantity sold, and the price and stock of each option (color, storage) |
 | `watch_item` | Track a listing: alerts on a price drop of $1 or more, an optional target price, the last hour of an auction, or when it sells/ends |
 | `watch_search` | Save a search: alerts on new Buy It Now listings in a price range (junk titles skipped; optional required words and category) |
@@ -97,7 +97,7 @@ node dist/cli.js list             # print the watchlist
 ```
 
 `--notify` needs `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID`. Alerts are saved before they're sent, so if Telegram is
-down they go out with the next check. After 3 failed checks in a row you get one warning message.
+down they go out with the next check. If checks fail 3 times in a row, all of them or just one watch, you get one message about it.
 `BAEWATCH_QUIET_HOURS=23-7` makes alerts silent overnight. Example crontab line (every 20 minutes, 72 runs a day;
 each watch costs one Browse API call, well under eBay's 5,000/day limit):
 

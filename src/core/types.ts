@@ -2,6 +2,8 @@
 export interface Listing {
   itemId: string;
   title: string;
+  /** Set when the price is for one option (color, storage) of a listing that has several. */
+  variationId: string | null;
   /** What you'd pay now: the Buy It Now price, or the current bid on an auction without one. */
   price: number;
   currency: string;
@@ -28,8 +30,8 @@ export interface SearchResult {
 }
 
 /**
- * Condition names to eBay condition ids. "Used" is everything pre-owned, so it
- * includes refurbished; "Refurbished" and "Open Box" narrow it down.
+ * Condition names to eBay condition ids. Refurbished units cost clearly more than
+ * ordinary used ones, so "Used" leaves them out.
  * https://developer.ebay.com/devzone/finding/callref/Enums/conditionIdList.html
  */
 export const CONDITIONS = {
@@ -37,7 +39,7 @@ export const CONDITIONS = {
   New: ["1000"],
   "Open Box": ["1500", "1750"],
   Refurbished: ["2000", "2010", "2020", "2030", "2500"],
-  Used: ["2000", "2010", "2020", "2030", "2500", "2750", "2990", "3000", "3010", "4000", "5000", "6000"],
+  Used: ["2750", "2990", "3000", "3010", "4000", "5000", "6000"],
   "For Parts": ["7000"],
 } as const satisfies Record<string, readonly string[]>;
 
@@ -88,6 +90,8 @@ export class EbayError extends Error {
 }
 
 export const errorText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+/** Shorten by whole characters. Cutting an emoji in half makes text that Telegram refuses. */
+export const clip = (s: string, n: number): string => (s.length <= n ? s : `${[...s].slice(0, n - 1).join("")}…`);
 export const money = (n: number): string => `$${n.toFixed(2)}`;
 export const itemLink = (itemId: string, variationId?: string): string =>
   `https://www.ebay.com/itm/${itemId}${variationId ? `?var=${variationId}` : ""}`;

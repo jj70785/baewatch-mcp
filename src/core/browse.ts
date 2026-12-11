@@ -22,6 +22,7 @@ export interface BrowseClient {
 }
 
 export const TIMEOUT_MS = 15_000;
+const RETRY_DELAYS_MS = [1000, 3000];
 export const isZip = (s: string): boolean => /^\d{5}$/.test(s);
 const sleep = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
 
@@ -62,14 +63,16 @@ function toListing(item: any): Listing | null {
   const price = amount(item.price?.value) ?? amount(item.currentBidPrice?.value);
   if (!itemId || price === null) return null;
   const categoryId = String(item.leafCategoryIds?.[0] ?? item.categories?.[0]?.categoryId ?? "");
+  const variationId = /^v1\|\d+\|(\d+)$/.exec(item.itemId ?? "")?.[1] ?? "0";
   return {
     itemId,
+    variationId: variationId === "0" ? null : variationId,
     title: item.title || "Untitled listing",
     price,
     currency: item.price?.currency ?? item.currentBidPrice?.currency ?? "USD",
     condition: item.condition || "Condition not stated",
     conditionId: String(item.conditionId ?? ""),
-    link: itemLink(itemId),
+    link: itemLink(itemId, variationId === "0" ? undefined : variationId),
     shippingCost: shippingOf(item),
     buyingOptions: item.buyingOptions ?? [],
     currentBid: amount(item.currentBidPrice?.value),
@@ -82,52 +85,51 @@ function toListing(item: any): Listing | null {
   };
 }
 
+/**
+ * Ask eBay, with a time limit, and again after a pause when it can't be reached, is busy or
+ * failing. Returns the last answer whatever its status; `body` is undefined if it isn't JSON.
+ */
+export async function askEbay(send: (signal: AbortSignal) => Promise<Response>, delays: number[] = RETRY_DELAYS_MS): Promise<{ res: Response; body: any }> {
+  for (let attempt = 0; ; attempt++) {
+    const retry = attempt < delays.length;
+    try {
+      const res = await send(AbortSignal.timeout(TIMEOUT_MS));
+      const body = await res.json().catch((e) => {
+        // A body cut off by the timeout is a network failure, not an empty answer.
+        if (e?.name === "TimeoutError" || e?.name === "AbortError") throw e;
+        return undefined;
+      });
+      if (!retry || !(res.status === 429 || res.status >= 500)) return { res, body };
+    } catch (e: any) {
+      if (!retry) {
+        const why = e?.name === "TimeoutError" ? `no answer in ${TIMEOUT_MS / 1000} seconds` : e?.cause?.code ?? errorText(e);
+        throw new EbayError(`Can't reach eBay (${why}). Check the internet connection.`, 0);
+      }
+    }
+    await sleep(delays[attempt]);
+  }
+}
+
 export function createBrowseClient(deps: BrowseDeps): BrowseClient {
   const base = `${deps.baseUrl ?? "https://api.ebay.com"}/buy/browse/v1`;
-  const delays = deps.retryDelaysMs ?? [1000, 3000];
   const defaultZip = deps.zip && isZip(deps.zip) ? deps.zip : undefined;
 
   async function get(path: string, zip = defaultZip): Promise<any> {
     if (zip && !isZip(zip)) throw new Error(`"${zip}" isn't a 5-digit US ZIP code.`);
-    let renewed = false;
-    for (let attempt = 0; ; ) {
+    for (let renew = false; ; renew = true) {
       const headers: Record<string, string> = {
-        Authorization: `Bearer ${await deps.token(renewed)}`,
+        Authorization: `Bearer ${await deps.token(renew)}`,
         "X-EBAY-C-MARKETPLACE-ID": "EBAY_US",
       };
       // With a buyer ZIP, eBay fills in calculated shipping instead of leaving it blank.
       if (zip) headers["X-EBAY-C-ENDUSERCTX"] = `contextualLocation=${encodeURIComponent(`country=US,zip=${zip}`)}`;
 
-      let res: Response;
-      let body: any;
-      try {
-        res = await deps.fetch(base + path, { headers, signal: AbortSignal.timeout(TIMEOUT_MS) });
-        body = await res.json().catch((e) => {
-          // A body cut off by the timeout is a network failure, not an empty answer.
-          if (e?.name === "TimeoutError" || e?.name === "AbortError") throw e;
-          return undefined;
-        });
-      } catch (e: any) {
-        if (attempt < delays.length) {
-          await sleep(delays[attempt++]);
-          continue;
-        }
-        const why = e?.name === "TimeoutError" ? `no answer in ${TIMEOUT_MS / 1000} seconds` : e?.cause?.code ?? errorText(e);
-        throw new EbayError(`Can't reach eBay (${why}). Check the internet connection.`, 0);
-      }
-
+      const { res, body } = await askEbay((signal) => deps.fetch(base + path, { headers, signal }), deps.retryDelaysMs);
       if (res.ok) {
         if (body && typeof body === "object") return body;
         throw new EbayError("eBay sent an unreadable answer. Try again.", res.status);
       }
-      if (res.status === 401 && !renewed) {
-        renewed = true;
-        continue;
-      }
-      if ((res.status === 429 || res.status >= 500) && attempt < delays.length) {
-        await sleep(delays[attempt++]);
-        continue;
-      }
+      if (res.status === 401 && !renew) continue;
       const errors: any[] = Array.isArray(body?.errors) ? body.errors : [];
       const text = errors.map((e) => e.longMessage || e.message).filter(Boolean).join("; ");
       throw new EbayError(`eBay API error ${res.status}${text ? `: ${text}` : ""}`, res.status, errors.map((e) => Number(e.errorId)));

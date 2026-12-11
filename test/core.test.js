@@ -1,7 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { createBrowseClient, parseItemRef } = require("../dist/core/browse.js");
-const { isJunkTitle, isAccessoryTitle, titleHas } = require("../dist/core/titles.js");
+const { isJunkTitle, isAccessoryTitle, titleHas, titleMatchesQuery } = require("../dist/core/titles.js");
 const { priceCheck } = require("../dist/core/priceCheck.js");
 const { formatItem, formatSearch, timeLeft } = require("../dist/core/format.js");
 const { readItem } = require("../dist/core/item.js");
@@ -59,21 +59,38 @@ test("junk titles", () => {
     "Dell Latitude 7420 for parts", "iPhone 13 cracked screen", "iPhone 13 BAD ESN", "Laptop won't turn on", "Laptop wont power",
     "iPhone 13 iCloud Locked", "Pixel 8 FRP lock", "Latitude 7420 BIOS Locked", "Laptop No Battery", "Laptop 16GB No SSD", "MacBook i9 READ",
     "MacBook i9 Read", "Laptop Read Description", "Phone blacklisted", "Phone untested", "Switch console doesn't work", "RTX 3070 BAD HDMI",
-    "Laptop Fail Battery 80%", "Laptop No OS/AC/SSD", "Steam Deck LCD Screen Replacement", "iPhone 13 faulty", "Xbox AS-IS", "Switch dead battery",
+    "Laptop Fail Battery 80%", "Laptop No OS/AC/SSD", "iPhone 13 No Issues, cracked back glass", "iPhone 13 No iCloud, Cracked Screen",
+    "iPhone No iCloud lock / broken face id", "iPhone not locked, for parts", "iPhone no damage or repairs, locked", "iPhone ESN BAD", "Laptop boot loop",
+    "Laptop not turning on", "iPhone 13 (Parts)", "Switch lines on screen", "iPhone lot of 5", "AirPods Pro Right Side Only", "Steam Deck LCD Screen Replacement", "iPhone 13 faulty", "Xbox AS-IS", "Switch dead battery",
   ]) assert.equal(isJunkTitle(t), true, t);
   for (const t of [
     "iPhone 13 Unlocked - No Issues", "MacBook Pro No MDM No iCloud Lock", "Steam Deck LCD 64GB", "Desk lamp No Assembly Required",
     "Lego set All Parts Included", "SSD READ 7450MB/s", "Laptop NOT for parts, works great", "Laptop nothing broken", "iPhone 13 AT&T Locked",
-    "iPhone 13 Locked to Verizon", "iPhone never repaired no cracks or issues", "Switch OLED Tablet Only", "MacBook New Battery", "iPhone Fully Unlocked",
+    "iPhone 13 Locked to Verizon", "iPhone never repaired no cracks or issues", "Switch OLED Tablet Only", "MacBook New Battery", "iPhone Clean iCloud", "iPhone AT&T Sim Locked", "iPhone T-Mobile (Locked)",
+    "iPhone Verizon Wireless Locked", "PS4 Region Locked", "TI-84 Plus LCD Display", "iPhone Crack Free", "Laptop No Battery Issues", "Phone no screen burn",
+    "SSD READ/WRITE 7450MB/s", "SSD READ SPEED 7450", "iPhone Fully Unlocked",
   ]) assert.equal(isJunkTitle(t), false, t);
   assert.equal(isJunkTitle("MSI B550 Motherboard", "B550 motherboard"), false);
   assert.equal(isJunkTitle("MSI B550 Motherboard broken", "B550 motherboard"), true);
+  assert.equal(isJunkTitle("Dell 7420 Replacement Battery", "Dell 7420 battery"), false);
 });
 
 test("accessories made for the item", () => {
   assert.equal(isAccessoryTitle("USB-C Charger for Dell Latitude 7420", "Dell Latitude 7420"), true);
   assert.equal(isAccessoryTitle("Dell Latitude 7420 great for school", "Dell Latitude 7420"), false);
-  assert.equal(isAccessoryTitle("Charger for Dell Latitude", "charger for dell"), false);
+  assert.equal(isAccessoryTitle("Battery for Dell Latitude 7420", "Dell 7420 battery"), false);
+  assert.equal(isAccessoryTitle("Great for School Apple iPad 9", "iPad 9"), false);
+});
+
+test("titles must name the model that was asked for", () => {
+  const match = (t, q) => titleMatchesQuery(t, q);
+  assert.equal(match("Lenovo ThinkPad T480s", "ThinkPad T480"), false);
+  assert.equal(match("RTX 2070 Super", "RTX 3070"), false);
+  for (const t of ["MSI RTX3070 8GB", "MSI RTX 3070", "MSI RTX-3070"]) for (const q of ["rtx 3070", "RTX3070"]) assert.equal(match(t, q), true, `${t} / ${q}`);
+  assert.equal(match("Sony PlayStation 5 Slim", "PS5"), true);
+  assert.equal(match("Sony PS5 Slim", "playstation 5"), true);
+  assert.equal(match("Sony WH1000XM5 Black", "Sony WH-1000XM5"), true);
+  assert.equal(match("Apple iPhone 13 128 GB", "used unlocked iPhone 13 128GB"), true);
 });
 
 test("title words match whole words and sizes in any spelling", () => {
@@ -135,6 +152,12 @@ test("a listing without a price is skipped, not shown as $0", async () => {
   assert.deepEqual((await client.search("x")).listings.map((l) => l.title), ["ok"]);
 });
 
+test("a search result for one option of a listing links to that option", async () => {
+  const { client } = fake([page([summary("phone", 5, { itemId: "v1|123456789012|99", legacyItemId: "123456789012" })])]);
+  const text = formatSearch(await client.search("x"), false);
+  assert.match(text, /price of one option[^]*itm\/123456789012\?var=99/);
+});
+
 test("listings with options fall back to the option list", async () => {
   const { client, calls } = fake([json(400, { errors: [{ errorId: 11006, message: "group" }] }), json(200, { items: [{ itemId: "v1|1|2" }] })]);
   assert.equal((await client.item("235272916954")).items.length, 1);
@@ -157,12 +180,23 @@ test("price check: right category, no junk or accessories, split by condition", 
   assert.match(text, /Median: \$217\.50/);
   assert.match(text, /New \$310\.00 \(3\), Used \$210\.00 \(5\)/);
   assert.match(text, /1 in other categories, 2 parts\/accessories\/broken\/locked, 1 far too cheap/);
-  assert.match(text, /\$150\.00 is 31% below the median; 0% of comps are cheaper/);
+  assert.match(text, /\$150\.00 is 31% below the median; 0% of comps are cheaper\.\nCompare it with the right condition: 52% below the New median, 29% below the Used median/);
   assert.equal(calls.length, 1);
 
   const second = fake([page(items), page(items.filter((i) => i.conditionId === "1000"))]);
   assert.match(await priceCheck(second.client, { query: "Dell Latitude 7420", condition: "New" }), /Median: \$310\.00/);
   assert.match(second.calls[1].url, /conditionIds:\{1000\}.*category_ids=177/);
+});
+
+test("price check: other models are left out when enough exact ones remain", async () => {
+  const exact = Array.from({ length: 8 }, (_, i) => summary("ThinkPad T480", 300 + i));
+  const others = Array.from({ length: 8 }, (_, i) => summary("ThinkPad T480s", 200 + i));
+  let text = await priceCheck(fake([page([...exact, ...others])]).client, { query: "ThinkPad T480" });
+  assert.match(text, /8 comps[^]*Median: \$303\.50[^]*8 other models/);
+  text = await priceCheck(fake([page([...exact.slice(0, 3), ...others])]).client, { query: "ThinkPad T480" });
+  assert.match(text, /3 comps[^]*Median: \$301\.00[^]*Only 3 comps, so treat this as a rough guide/);
+  text = await priceCheck(fake([page([...exact.slice(0, 2), ...others])]).client, { query: "ThinkPad T480" });
+  assert.match(text, /Only 2 titles contain every word/);
 });
 
 test("price check: nothing found, nothing usable, and shipping left out when rarely quoted", async () => {

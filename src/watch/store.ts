@@ -15,7 +15,6 @@ export interface ItemWatch {
   target?: number;
   addedAt: string;
   status: "active" | "ended";
-  lastPrice?: number;
   /** Last shipping cost eBay quoted; kept when a later answer has no quote. null = never quoted. */
   lastShipping?: number | null;
   lastTotal?: number;
@@ -24,6 +23,8 @@ export interface ItemWatch {
   history: { t: string; total: number }[];
   /** The total that drops are measured from, so many small cuts still add up to an alert. */
   baseTotal?: number;
+  /** The seller's own price in another currency, to tell real changes from exchange rates. */
+  original?: string | null;
   /** Whether the target is currently met, so it's announced once. */
   targetMet?: boolean;
   /** True while the only way to buy is bidding. */
@@ -32,6 +33,9 @@ export interface ItemWatch {
   endingAlertedFor?: string;
   /** Checks in a row in which eBay didn't know the listing. */
   missing?: number;
+  /** Failed checks in a row. */
+  failures?: number;
+  failureAlerted?: boolean;
 }
 
 /** A saved search that alerts on new Buy It Now listings under a price. */
@@ -52,8 +56,10 @@ export interface SearchWatch {
   lastCheck?: string;
   /** Item ids already reported (or present when the watch started). */
   seen: string[];
-  /** Version of the matching rules that `seen` was built with (see SEARCH_RULES). */
-  rules?: number;
+  /** The matching rules that `seen` was built with (see SEARCH_RULES). */
+  rules?: string;
+  failures?: number;
+  failureAlerted?: boolean;
 }
 
 export type Watch = ItemWatch | SearchWatch;
@@ -81,35 +87,58 @@ const HEALTH_PATH = path.join(DATA_DIR, "health.json");
 
 const pause = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
-/** Take a lock file. Returns the release function, or null if someone else holds it. */
-function tryLock(name: string, staleMs: number): { release: () => void; refresh: () => void } | null {
+interface Lock {
+  release: () => void;
+  /** Show that the holder is still alive, so the lock doesn't go stale. */
+  refresh: () => void;
+}
+
+function readOrNull(file: string): string | null {
+  try {
+    return fs.readFileSync(file, "utf-8");
+  } catch {
+    return null;
+  }
+}
+
+/** Remove a lock left by a process that crashed or lost power, unless someone just replaced it. */
+function clearStaleLock(file: string, staleMs: number): void {
+  const owner = readOrNull(file);
+  const stat = fs.statSync(file, { throwIfNoEntry: false });
+  // A date in the future means the clock was changed, so it says nothing about being alive.
+  if (!stat || Math.abs(Date.now() - stat.mtimeMs) < staleMs) return;
+  const aside = `${file}.${process.pid}.stale`;
+  try {
+    fs.renameSync(file, aside); // only one process can win this
+    if (readOrNull(aside) === owner) fs.rmSync(aside, { force: true });
+    else fs.renameSync(aside, file); // it was a fresh lock: put it back
+  } catch {
+    // Someone else cleared it first.
+  }
+}
+
+/** Take a lock file, or return null if someone else holds it. */
+function tryLock(name: string, staleMs: number): Lock | null {
   fs.mkdirSync(DATA_DIR, { recursive: true });
   const file = path.join(DATA_DIR, name);
   const mine = `${process.pid}-${Date.now()}-${Math.random()}`;
-  for (let attempt = 0; attempt < 2; attempt++) {
+  clearStaleLock(file, staleMs);
+  for (let attempt = 0; ; attempt++) {
     try {
       fs.writeFileSync(file, mine, { flag: "wx" });
-      const isMine = () => {
-        try {
-          return fs.readFileSync(file, "utf-8") === mine;
-        } catch {
-          return false;
-        }
-      };
-      return {
-        release: () => void (isMine() && fs.rmSync(file, { force: true })),
-        refresh: () => void (isMine() && fs.utimesSync(file, new Date(), new Date())),
-      };
+      break;
     } catch (e: any) {
-      // Windows answers EPERM/EBUSY for a moment while another process deletes the file.
-      if (!["EEXIST", "EPERM", "EBUSY"].includes(e.code)) throw e;
+      if (e.code === "EEXIST") return null;
+      // Windows answers EPERM or EBUSY for a moment while another process deletes the file.
+      if (!["EPERM", "EBUSY"].includes(e.code) || attempt >= 10) throw e;
+      pause(20);
     }
-    // Left behind by a process that crashed or lost power?
-    const age = Date.now() - (fs.statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? Date.now());
-    if (age < staleMs) return null;
-    fs.rmSync(file, { force: true });
   }
-  return null;
+  const isMine = () => readOrNull(file) === mine;
+  return {
+    release: () => void (isMine() && fs.rmSync(file, { force: true, maxRetries: 5 })),
+    refresh: () => void (isMine() && fs.utimesSync(file, new Date(), new Date())),
+  };
 }
 
 /**

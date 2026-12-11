@@ -51,9 +51,9 @@ async function check(notify: boolean): Promise<void> {
   let problem: string | null = null;
   let sent = 0;
   let sendError = "";
-  const deliver = async () => {
+  const deliver = async (stillRunning: () => void) => {
     try {
-      sent = await deliverOutbox();
+      sent = await deliverOutbox(stillRunning);
     } catch (e) {
       sendError = errorText(e);
     }
@@ -76,11 +76,11 @@ async function check(notify: boolean): Promise<void> {
     console.log(`[${stamp}] checked ${r.checked}, ${r.events.length} event(s), ${alerts} alert(s), ${r.errors.length} error(s)`);
     for (const e of r.events) console.log(`  ${e.level}: ${e.text} ${e.link ?? ""}`);
     for (const e of r.errors) console.log(`  error: ${e}`);
-    if (sent) console.log(`  sent ${sent} alert(s) to Telegram`);
-    if (sendError) console.log(`  not sent, will retry next time: ${sendError}`);
   } else {
     console.log(`[${stamp}] check failed: ${problem}`);
   }
+  if (sent) console.log(`  sent ${sent} alert(s) to Telegram`);
+  if (sendError) console.log(`  not sent, will retry next time: ${sendError}`);
   if (problem || sendError) process.exitCode = 1;
   await trackHealth(problem, notify);
 }

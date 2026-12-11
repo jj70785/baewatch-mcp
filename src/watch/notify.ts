@@ -1,4 +1,4 @@
-import { errorText } from "../core/types.js";
+import { clip, errorText } from "../core/types.js";
 import { dropFromOutbox, readStore, WatchEvent } from "./store.js";
 
 const MAX_MESSAGE = 4000; // Telegram allows 4096
@@ -23,7 +23,7 @@ export function isQuiet(setting = process.env.BAEWATCH_QUIET_HOURS ?? "", hour =
 const escapeHtml = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
 const formatAlert = (e: WatchEvent) =>
-  `🔔 ${escapeHtml(e.text.slice(0, 500))}${e.link ? `\n<a href="${escapeHtml(e.link)}">Open listing</a>` : ""}`;
+  `🔔 ${escapeHtml(clip(e.text, 500))}${e.link ? `\n<a href="${escapeHtml(e.link)}">Open listing</a>` : ""}`;
 
 /** Split alerts into messages without ever cutting one in half. */
 export function toMessages(events: WatchEvent[]): { html: string; count: number }[] {
@@ -41,7 +41,10 @@ export function toMessages(events: WatchEvent[]): { html: string; count: number 
   return out;
 }
 
-export async function sendTelegram(html: string, preview = false): Promise<void> {
+/** Telegram won't ever accept this text, so sending it again is pointless. */
+class BadMessage extends Error {}
+
+export async function sendTelegram(text: string, opts: { preview?: boolean; plain?: boolean } = {}): Promise<void> {
   for (let attempt = 0; ; attempt++) {
     let res: Response;
     try {
@@ -50,9 +53,9 @@ export async function sendTelegram(html: string, preview = false): Promise<void>
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           chat_id: process.env.TELEGRAM_CHAT_ID,
-          text: html,
-          parse_mode: "HTML",
-          disable_web_page_preview: !preview,
+          text,
+          parse_mode: opts.plain ? undefined : "HTML",
+          disable_web_page_preview: !opts.preview,
           disable_notification: isQuiet(),
         }),
         signal: AbortSignal.timeout(20_000),
@@ -67,16 +70,28 @@ export async function sendTelegram(html: string, preview = false): Promise<void>
       await new Promise((done) => setTimeout(done, wait * 1000));
       continue;
     }
-    throw new Error(`Telegram refused the message (${res.status}): ${body.description ?? "no reason given"}`);
+    const why = `Telegram refused the message (${res.status}): ${body.description ?? "no reason given"}`;
+    throw res.status === 400 && /pars|entit|utf-?8|encod|text|too long/i.test(body.description ?? "") ? new BadMessage(why) : new Error(why);
   }
 }
 
 /** Send everything in the outbox. Each message is forgotten only after Telegram accepts it. */
-export async function deliverOutbox(): Promise<number> {
+export async function deliverOutbox(stillRunning: () => void = () => undefined): Promise<number> {
   const events = readStore().outbox;
+  let done = 0;
   for (const m of toMessages(events)) {
-    await sendTelegram(m.html, events.length === 1);
+    stillRunning();
+    try {
+      await sendTelegram(m.html, { preview: events.length === 1 });
+    } catch (e) {
+      if (!(e instanceof BadMessage)) throw e;
+      // One odd title mustn't hold up every alert behind it. Links alone always go through.
+      console.error(`${e.message}. Sending only the links.`);
+      const links = events.slice(done, done + m.count).map((x) => `${x.watchId}: ${x.link ?? "see watch_list"}`);
+      await sendTelegram(`BAEWATCH alerts:\n${links.join("\n")}`, { plain: true });
+    }
+    done += m.count;
     dropFromOutbox(m.count);
   }
-  return events.length;
+  return done;
 }

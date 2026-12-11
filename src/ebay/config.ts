@@ -17,7 +17,9 @@ export const CONFIG_PATH = process.env.BAEWATCH_CONFIG || path.join(__dirname, "
 export interface Config {
   appId: string;
   certId: string;
+  /** 5 digits, or "" when missing or unusable. */
   zip: string;
+  badZip: boolean;
   sandbox: boolean;
   /** The config file in use, or null when only environment variables are. */
   file: string | null;
@@ -47,13 +49,15 @@ export function loadConfig(): Config {
   };
   const appId = pick(process.env.EBAY_APP_ID, fromFile.appId);
   const certId = pick(process.env.EBAY_CERT_ID, fromFile.certId);
-  const zip = pick(process.env.EBAY_ZIP, fromFile.zip);
+  const givenZip = pick(process.env.EBAY_ZIP, fromFile.zip);
+  const zip = givenZip.replace(/-\d{4}$/, "");
 
   // A broken file doesn't matter when the environment supplies both keys.
   if (appId && certId) problems.length = 0;
   if (!appId) problems.push("the App ID is missing (EBAY_APP_ID, or appId in the config file)");
   if (!certId) problems.push("the Cert ID is missing (EBAY_CERT_ID, or certId in the config file)");
-  if (zip && !isZip(zip)) problems.push(`the ZIP "${zip}" isn't 5 digits`);
 
-  return { appId, certId, zip, sandbox: pick(process.env.EBAY_ENV, fromFile.environment) === "sandbox", file, problems };
+  const sandbox = pick(process.env.EBAY_ENV, fromFile.environment).toLowerCase() === "sandbox";
+  // A bad ZIP only costs some shipping quotes, so it doesn't stop anything.
+  return { appId, certId, zip: isZip(zip) ? zip : "", badZip: !!zip && !isZip(zip), sandbox, file, problems };
 }

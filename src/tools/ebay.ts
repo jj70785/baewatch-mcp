@@ -28,7 +28,7 @@ export function registerEbayTools(server: McpServer): void {
           `## eBay config: ${c.problems.length ? "NOT READY" : "READY"}\n\n` +
           c.problems.map((p) => `- Problem: ${p}\n`).join("") +
           `- Config file: ${c.file ?? "none"}\n- App ID: ${c.appId ? "set" : "missing"}\n- Cert ID: ${c.certId ? "set" : "missing"}\n` +
-          `- Buyer ZIP: ${c.zip ? "set" : "not set, so some shipping can't be quoted (add EBAY_ZIP, or zip in the config file)"}\n` +
+          `- Buyer ZIP: ${c.zip ? "set" : c.badZip ? "IGNORED, it isn't 5 digits" : "not set, so some shipping can't be quoted (add EBAY_ZIP, or zip in the config file)"}\n` +
           `- Environment: ${c.sandbox ? "sandbox" : "production"}\n`
         );
       })

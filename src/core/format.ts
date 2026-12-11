@@ -38,6 +38,7 @@ export function listingLine(l: Listing): string {
   if (isAuction && l.endsAt) out += `, ends ${timeLeft(l.endsAt)}`;
   if (isAuction && buyNow && l.currentBid !== null) out += `, bidding at ${formatPrice(l.currentBid, l.currency)} (${bids})`;
   out += "]";
+  if (l.variationId) out += " · price of one option, others may differ";
   if (l.sellerFeedback) out += ` · seller ${l.sellerFeedback}`;
   return `${out}\n  ${l.link}\n`;
 }

@@ -1,7 +1,7 @@
 import { BrowseClient } from "./browse.js";
 import { formatPrice, listingLine, NO_ZIP_TIP } from "./format.js";
 import { calculateStats, percentileRank, removeOutliers } from "./stats.js";
-import { isAccessoryTitle, isJunkTitle } from "./titles.js";
+import { isAccessoryTitle, isJunkTitle, titleMatchesQuery } from "./titles.js";
 import { CONDITIONS, Condition, FOR_PARTS_ID, Listing } from "./types.js";
 
 export interface PriceCheckInput {
@@ -16,6 +16,10 @@ const COMPS = 100;
 /** A category needs this share of the results before it's trusted to be "the item itself". */
 const MAIN_CATEGORY_SHARE = 0.6;
 const MIN_PER_CONDITION = 3;
+/** Use only exact title matches when there are at least this many. */
+const MIN_EXACT = 3;
+/** With fewer comps than this, a price check is a rough guide. */
+const ENOUGH = 8;
 /** Below this share of the usual price, a "working" listing is an accessory or a mistake. */
 const ACCESSORY_SHARE = 0.25;
 
@@ -51,14 +55,18 @@ export async function priceCheck(ebay: BrowseClient, input: PriceCheckInput): Pr
 
   const inMain = (l: Listing) => !!input.categoryId || !category || l.categoryId === category.id;
   const works = (l: Listing) => l.conditionId !== FOR_PARTS_ID && !isJunkTitle(l.title, query) && !isAccessoryTitle(l.title, query);
+  const named = (l: Listing) => titleMatchesQuery(l.title, query);
   const payable = (l: Listing) => l.price + (l.shippingCost ?? 0);
 
   const inCategory = listings.filter(inMain);
   const notJunk = condition === "For Parts" ? inCategory : inCategory.filter(works);
   // Sellers also put cases and buttons in the item's own category. Nothing that cheap is the item.
-  const usual = all.listings.filter((l) => inMain(l) && works(l)).map(payable);
+  const usual = all.listings.filter((l) => inMain(l) && works(l) && named(l)).map(payable);
   const floor = condition === "For Parts" || !usual.length ? 0 : calculateStats(usual).median * ACCESSORY_SHARE;
-  const working = notJunk.filter((l) => payable(l) >= floor);
+  const pricedRight = notJunk.filter((l) => payable(l) >= floor);
+  // eBay mixes in similar models. A few comps of the right one say more than many of the wrong one.
+  const exact = pricedRight.filter(named);
+  const working = exact.length >= MIN_EXACT || exact.length === pricedRight.length ? exact : pricedRight;
   if (!working.length) return `All ${listings.length} results for "${query}" looked like parts, broken items or accessories.`;
 
   // Only fold shipping in when eBay quoted it for nearly everything; otherwise free-shipping
@@ -74,24 +82,25 @@ export async function priceCheck(ebay: BrowseClient, input: PriceCheckInput): Pr
 
   let out = `## Price check: ${query}${condition === "All" ? "" : ` (${condition})`}\n\n`;
   out += `**Current Buy It Now asking prices**, ${withShipping ? "including shipping" : "NOT including shipping"}: ${stats.count} comps`;
-  out += ` from ${total.toLocaleString("en-US")} matching listings${category ? ` in ${category.name} (category_id ${category.id})` : ""}\n`;
+  out += ` from the first ${listings.length} of ${total.toLocaleString("en-US")} results\n`;
+  if (category) out += `- Category: ${category.name} (category_id ${category.id})\n`;
   out += `- Median: ${formatPrice(stats.median)}\n- Average: ${formatPrice(stats.average)}\n`;
   out += `- Range: ${formatPrice(stats.lowest)} – ${formatPrice(stats.highest)}\n`;
 
-  if (condition === "All") {
-    const groups = (["New", "Open Box", "Refurbished", "Used"] as const)
-      .map((name) => ({ name, prices: kept.filter((l) => conditionGroup(l) === name).map(value) }))
-      .filter((g) => g.prices.length >= MIN_PER_CONDITION);
-    if (groups.length > 1) {
-      out += `- Median by condition: ${groups.map((g) => `${g.name} ${formatPrice(calculateStats(g.prices).median)} (${g.prices.length})`).join(", ")}\n`;
-    }
+  const groups = (["New", "Open Box", "Refurbished", "Used"] as const)
+    .map((name) => ({ name, prices: kept.filter((l) => conditionGroup(l) === name).map(value) }))
+    .filter((g) => g.prices.length >= MIN_PER_CONDITION)
+    .map((g) => ({ name: g.name, count: g.prices.length, median: calculateStats(g.prices).median }));
+  if (groups.length > 1) {
+    out += `- Median by condition: ${groups.map((g) => `${g.name} ${formatPrice(g.median)} (${g.count})`).join(", ")}\n`;
   }
 
   const left: string[] = [];
   const skip = (n: number, why: string) => n && left.push(`${n} ${why}`);
   skip(listings.length - inCategory.length, "in other categories");
   skip(inCategory.length - notJunk.length, "parts/accessories/broken/locked");
-  skip(notJunk.length - working.length, `far too cheap to be the item (under ${formatPrice(floor)})`);
+  skip(pricedRight.length - working.length, "other models");
+  skip(notJunk.length - pricedRight.length, `far too cheap to be the item (under ${formatPrice(floor)})`);
   skip(working.length - comps.length, `without a shipping quote${hasZip ? " (usually pickup only)" : ""}`);
   skip(removed.length, "price outliers");
   if (left.length) out += `- Left out: ${left.join(", ")}\n`;
@@ -101,13 +110,17 @@ export async function priceCheck(ebay: BrowseClient, input: PriceCheckInput): Pr
   for (const l of [...kept].sort((a, b) => payable(a) - payable(b)).slice(0, 3)) out += listingLine(l);
 
   if (askingPrice !== undefined) {
-    const diff = ((askingPrice - stats.median) / stats.median) * 100;
-    const where = Math.abs(diff) < 1 ? "right at the median" : `${Math.abs(diff).toFixed(0)}% ${diff < 0 ? "below" : "above"} the median`;
-    out += `\n**Deal check:** ${formatPrice(askingPrice)} is ${where}; ${Math.round(percentileRank(values, askingPrice) * 100)}% of comps are cheaper.\n`;
+    const against = (median: number) => {
+      const diff = ((askingPrice - median) / median) * 100;
+      return Math.abs(diff) < 1 ? "right at" : `${Math.abs(diff).toFixed(0)}% ${diff < 0 ? "below" : "above"}`;
+    };
+    out += `\n**Deal check:** ${formatPrice(askingPrice)} is ${against(stats.median)} the median; ${Math.round(percentileRank(values, askingPrice) * 100)}% of comps are cheaper.\n`;
+    if (groups.length > 1) out += `Compare it with the right condition: ${groups.map((g) => `${against(g.median)} the ${g.name} median`).join(", ")}.\n`;
   }
 
   const notes = ["These are asking prices, not sold prices. Overpriced listings sit unsold, so real sale prices usually land below the median."];
-  if (stats.count < 8) notes.push(`Only ${stats.count} comps, so treat this as a rough guide.`);
+  if (stats.count < ENOUGH) notes.push(`Only ${stats.count} comps, so treat this as a rough guide.`);
+  if (exact.length < working.length) notes.push(`Only ${exact.length} titles contain every word of the query, so other models are mixed in. Use fewer or simpler words.`);
   if (!category) notes.push("Results are spread over several categories, so accessories may be mixed in. Use more specific words or pass category_id.");
   if (!hasZip && quoted.length < working.length) notes.push(NO_ZIP_TIP);
   return `${out}\n_${notes.join(" ")}_\n`;
