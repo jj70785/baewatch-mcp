@@ -1,14 +1,15 @@
 {
   "name": "baewatch-mcp",
-  "version": "2.1.0",
+  "version": "3.0.0",
   "description": "MCP server for eBay price research and deal hunting",
   "main": "dist/index.js",
   "scripts": {
     "build": "rimraf dist && tsc",
     "start": "node dist/index.js",
     "check": "node dist/cli.js check",
-    "dev": "ts-node src/index.ts",
-    "clean": "rimraf dist"
+    "typecheck": "tsc --noEmit",
+    "test": "npm run build && node --test",
+    "onedoor": "node scripts/sync-onedoor.js"
   },
   "repository": {
     "type": "git",
@@ -32,12 +33,11 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@types/node": "^25.2.1",
-    "rimraf": "^6.1.2",
-    "ts-node": "^10.9.2",
+    "@types/node": "^20.19.43",
+    "rimraf": "^6.1.4",
     "typescript": "^5.9.3"
   },
   "engines": {
-    "node": ">=18"
+    "node": ">=20"
   }
 }

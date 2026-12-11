@@ -4,9 +4,5 @@
     "certId": "YOUR_CERT_ID_HERE",
     "zip": "",
     "environment": "production"
-  },
-  "defaults": {
-    "resultsLimit": 10,
-    "marketplace": "EBAY_US"
   }
 }

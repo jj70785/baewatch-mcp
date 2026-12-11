@@ -26,3 +26,6 @@ npm-debug.log*
 
 # Watchlist state (price tracking)
 data/
+
+# Copied from src/core by scripts/sync-onedoor.js
+onedoor/core/

@@ -1,115 +1,191 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import { addWatch, readStore, removeWatch, Watch, WATCHLIST_PATH } from "../watch/store.js";
-import { runChecks, searchMatches, snapshotItem, WatchEvent } from "../watch/check.js";
+import { parseItemRef } from "../core/browse.js";
+import { formatVariations, timeLeft } from "../core/format.js";
+import { isVariationGroup, readItem } from "../core/item.js";
+import { INPUTS } from "../core/descriptions.js";
+import { itemLink, money } from "../core/types.js";
+import { ebayClient } from "../ebay/node.js";
+import { runChecks, SEARCH_RULES, searchMatches } from "../watch/check.js";
+import { addWatch, ItemWatch, readStore, removeWatch, Watch, WATCHLIST_PATH, WatchEvent } from "../watch/store.js";
+import { reply } from "./result.js";
 
-const text = (t: string, isError = false) => ({ content: [{ type: "text" as const, text: t }], ...(isError ? { isError } : {}) });
-const money = (n?: number) => (n === undefined ? "?" : `$${n.toFixed(2)}`);
+const checkedAt = (w: Watch) => (w.lastCheck ? ` · checked ${w.lastCheck.slice(0, 16).replace("T", " ")} UTC` : "");
+
+function itemPrice(w: ItemWatch): string {
+  if (w.lastTotal === undefined) return "price unknown";
+  return `${money(w.lastTotal)}${w.lastShipping === null ? " + unknown shipping" : " shipped"}${w.auctionOnly ? " (current bid)" : ""}`;
+}
 
 function describe(w: Watch): string {
   if (w.kind === "item") {
-    const hist = w.history.length > 1 ? ` | was ${money(w.history[0].total)} when added` : "";
+    const first = w.history[0]?.total;
     return (
-      `- **${w.id}** item ${w.status === "ended" ? "**SOLD/ENDED**" : money(w.lastTotal) + " shipped"}` +
-      `${w.target !== undefined ? ` (target ${money(w.target)})` : ""}${hist}\n  ${w.title}\n  ${w.link}` +
-      `${w.lastCheck ? ` · checked ${w.lastCheck.slice(0, 16).replace("T", " ")} UTC` : ""}`
+      `- **${w.id}** item ${w.status === "ended" ? "**SOLD/ENDED**" : itemPrice(w)}` +
+      `${w.target !== undefined ? ` (target ${money(w.target)})` : ""}` +
+      `${first !== undefined && first !== w.lastTotal ? ` | was ${money(first)} at first` : ""}\n  ${w.title}\n  ${w.link}${checkedAt(w)}`
     );
   }
   return (
-    `- **${w.id}** search "${w.query}" ${w.minTotal ? `${money(w.minTotal)}–` : "≤ "}${money(w.maxTotal)} shipped, ${w.condition}` +
+    `- **${w.id}** search "${w.query}" ${w.minTotal ? `${money(w.minTotal)}–` : "up to "}${money(w.maxTotal)} shipped, ${w.condition}` +
+    `${w.categoryId ? `, category ${w.categoryId}` : ""}` +
     `${w.mustInclude?.length ? `, title must have ${w.mustInclude.join(" + ")}` : ""}` +
-    `${w.exclude.length ? `, excluding ${w.exclude.join(", ")}` : ""} · ${w.seen.length} listings seen` +
-    `${w.lastCheck ? ` · checked ${w.lastCheck.slice(0, 16).replace("T", " ")} UTC` : ""}`
+    `${w.exclude.length ? `, excluding ${w.exclude.join(", ")}` : ""} · ${w.seen.length} listings seen${checkedAt(w)}`
   );
 }
 
-export function formatEvents(events: WatchEvent[]): string {
-  return events.map((e) => `- ${e.level === "alert" ? "🔔 " : ""}${e.text}${e.link ? `\n  ${e.link}` : ""}`).join("\n");
+const formatEvents = (events: WatchEvent[]) =>
+  events.map((e) => `- ${e.level === "alert" ? "🔔 " : ""}${e.text}${e.link ? `\n  ${e.link}` : ""}`).join("\n");
+
+async function watchItem(item: string, target?: number): Promise<string> {
+  const ref = parseItemRef(item);
+  const data = await ebayClient().item(item);
+  if (isVariationGroup(data)) {
+    const link = itemLink(ref.itemId, "<number>");
+    throw new Error(`this listing has several options with their own prices. Pick one and add it as ${link}\n\n${formatVariations(data.items)}`);
+  }
+  const now = new Date().toISOString();
+  const s = readItem(data);
+  if (s.ended) throw new Error(`"${s.title}" has already sold or ended.`);
+  const total = Math.round((s.price + (s.shipping ?? 0)) * 100) / 100;
+  const targetMet = target !== undefined && total <= target;
+  const { watch, existed } = addWatch({
+    kind: "item",
+    itemId: ref.itemId,
+    variationId: ref.variationId,
+    title: s.title,
+    link: itemLink(ref.itemId, ref.variationId),
+    target,
+    addedAt: now,
+    status: "active",
+    lastPrice: s.price,
+    lastShipping: s.shipping,
+    lastTotal: total,
+    baseTotal: total,
+    targetMet,
+    auctionOnly: s.auctionOnly,
+    lastCheck: now,
+    history: [{ t: now, total }],
+  });
+  if (existed) return `Already watching this one:\n${describe(watch)}\nTo change the target, remove ${watch.id} and add it again.`;
+
+  const priceNow = itemPrice(watch as ItemWatch);
+  let out = `Watching (${watch.id}): ${s.title}\nNow ${priceNow}`;
+  if (s.auctionOnly) {
+    out += `. It's an auction${s.endsAt ? ` ending ${timeLeft(s.endsAt)}` : ""}, so you'll be alerted in its last hour${target === undefined ? "" : ` if it's still at ${money(target)} or less`}, and when it ends.`;
+  } else {
+    if (targetMet) out += `, which is ALREADY at or below your ${money(target!)} target`;
+    else if (target !== undefined) out += `. You'll be alerted at ${money(target)} or less`;
+    out += ". You'll also be alerted if the price drops by $1 or more, or if it sells.";
+  }
+  if (s.shipping === null) out += "\neBay didn't quote shipping, so totals leave it out. Setting EBAY_ZIP usually fixes that.";
+  return out;
 }
 
 export function registerWatchTools(server: McpServer): void {
-  server.tool(
+  const price = z.number().positive();
+  const words = z.array(z.string().trim().min(1)).default([]);
+
+  server.registerTool(
     "watch_item",
-    "Track one eBay listing. The scheduled checker alerts when its total price (with shipping) drops, hits your target, or the listing sells/ends.",
     {
-      item: z.string().describe("eBay item number or ebay.com/itm/... URL"),
-      target_price: z.number().optional().describe("Optional: alert when the total with shipping is at or below this"),
+      description:
+        "Track one eBay listing. The scheduled checker alerts when its total with shipping drops or hits your target, when an auction is about to end, or when it sells or ends.",
+      inputSchema: {
+        item: z.string().describe(INPUTS.item),
+        target_price: price.optional().describe("Alert when the total with shipping is at or below this"),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     },
-    async ({ item, target_price }) => {
-      try {
-        const id = /(\d{9,})/.exec(item)?.[1];
-        if (!id) return text(`"${item}" doesn't look like an eBay item number or URL.`, true);
-        if (readStore().watches.some((w) => w.kind === "item" && w.itemId === id))
-          return text(`Already watching item ${id}. Use watch_list to see it.`);
-        const snap = await snapshotItem(id);
-        if (!snap || snap.ended) return text(`Item ${id} has already sold or ended.`, true);
-        const now = new Date().toISOString();
-        const w = addWatch({
-          kind: "item", itemId: id, title: snap.title, link: `https://www.ebay.com/itm/${id}`, target: target_price,
-          addedAt: now, status: "active", lastPrice: snap.price, lastShipping: snap.shipping, lastTotal: snap.total,
-          lastCheck: now, history: [{ t: now, total: snap.total }],
-        });
-        return text(`Watching (${w.id}): ${snap.title}\nNow ${money(snap.total)} shipped${target_price !== undefined ? `, alert at ${money(target_price)} or less` : ""}. You'll also be alerted on any price drop or if it sells.`);
-      } catch (e: any) {
-        return text(`Error: ${e.message}`, true);
-      }
-    }
+    (a) => reply(() => watchItem(a.item, a.target_price))
   );
 
-  server.tool(
+  server.registerTool(
     "watch_search",
-    "Save an eBay search. The scheduled checker alerts on NEW Buy It Now listings whose total with shipping is in range. Titles that say parts/broken/locked/issue etc. are skipped automatically. Listings that already exist when you add it are not alerted.",
     {
-      query: z.string().describe("Search words, e.g. 'MacBook Pro 16 2019 i9'"),
-      max_total: z.number().describe("Max total price including shipping"),
-      min_total: z.number().optional().describe("Min total; use it to skip accessories like chargers and cases"),
-      condition: z.enum(["New", "Used", "All"]).default("All"),
-      exclude: z.array(z.string()).default([]).describe("Extra title words to skip, e.g. ['13 inch', '2017']"),
-      must_include: z.array(z.string()).default([]).describe("Words that must ALL be in the title, e.g. ['i9']. eBay's search is loose, so this cuts noise a lot."),
-      category_id: z.string().optional().describe("Optional eBay category id to skip parts and accessories, e.g. '175672' = Laptops & Netbooks, '9355' = Cell Phones & Smartphones"),
+      description:
+        "Save an eBay search. The scheduled checker alerts on NEW Buy It Now listings whose total with shipping is in range. Titles that say parts, broken, locked, issues etc. are skipped automatically. Listings that already exist when you add it are not alerted.",
+      inputSchema: {
+        query: z.string().trim().min(1).describe("Search words, e.g. 'MacBook Pro 16 2019 i9'"),
+        max_total: price.describe("Max total price including shipping"),
+        min_total: z.number().nonnegative().optional().describe("Min total; use it to skip accessories like chargers and cases"),
+        condition: z.enum(["All", "New", "Open Box", "Refurbished", "Used"]).default("All").describe(INPUTS.condition),
+        exclude: words.describe("Extra title words to skip, e.g. ['13 inch', '2017']. Whole words only: '8gb' doesn't match 128GB"),
+        must_include: words.describe("Words that must ALL be in the title, e.g. ['i9']. eBay's search is loose, so this cuts noise a lot"),
+        category_id: z.string().regex(/^\d+$/, "Use the category's number").optional().describe(INPUTS.categoryId),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     },
-    async ({ query, max_total, min_total, condition, exclude, must_include, category_id }) => {
-      try {
-        const spec = { query, maxTotal: max_total, minTotal: min_total, condition, exclude, mustInclude: must_include, categoryId: category_id };
-        const current = await searchMatches(spec);
-        const w = addWatch({ kind: "search", ...spec, addedAt: new Date().toISOString(), lastCheck: new Date().toISOString(), seen: current.map((l) => l.itemId) });
-        const cheapest = [...current].sort((a, b) => a.total - b.total).slice(0, 5)
-          .map((l) => `- ${money(l.total)} ${l.title.slice(0, 80)}\n  ${l.link}`).join("\n");
-        return text(`Saved search (${w.id}). ${current.length} listings match right now (not alerted).${cheapest ? `\nCheapest current matches:\n${cheapest}` : ""}\nFrom now on, new matches will be alerted.`);
-      } catch (e: any) {
-        return text(`Error: ${e.message}`, true);
-      }
-    }
+    (a) =>
+      reply(async () => {
+        if (a.min_total !== undefined && a.min_total > a.max_total) throw new Error("min_total is higher than max_total.");
+        const spec = {
+          query: a.query,
+          maxTotal: a.max_total,
+          minTotal: a.min_total,
+          condition: a.condition,
+          exclude: a.exclude,
+          mustInclude: a.must_include,
+          categoryId: a.category_id,
+        };
+        const now = new Date().toISOString();
+        const { matches } = await searchMatches(ebayClient(), spec);
+        const { watch } = addWatch({ kind: "search", ...spec, addedAt: now, lastCheck: now, seen: matches.map((l) => l.itemId), rules: SEARCH_RULES });
+        const cheapest = [...matches]
+          .sort((x, y) => x.total - y.total)
+          .slice(0, 5)
+          .map((l) => `- ${money(l.total)}${l.shippingCost === null ? " + unknown shipping" : ""} ${l.title.slice(0, 80)}\n  ${l.link}`);
+        return (
+          `Saved search (${watch.id}). ${matches.length} listings match right now (not alerted).` +
+          `${cheapest.length ? `\nCheapest current matches:\n${cheapest.join("\n")}` : ""}\nFrom now on, new matches will be alerted.`
+        );
+      })
   );
 
-  server.tool("watch_list", "List tracked eBay listings and saved searches with their latest prices.", {}, async () => {
-    const ws = readStore().watches;
-    if (!ws.length) return text(`Nothing is being watched yet. Use watch_item or watch_search.\n(Watchlist file: ${WATCHLIST_PATH})`);
-    return text(`## Watchlist (${ws.length})\n\n${ws.map(describe).join("\n")}`);
-  });
+  server.registerTool(
+    "watch_list",
+    {
+      description: "List tracked eBay listings and saved searches with their latest prices.",
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    () =>
+      reply(() => {
+        const { watches, outbox } = readStore();
+        if (!watches.length) return `Nothing is being watched yet. Use watch_item or watch_search.\n(Watchlist file: ${WATCHLIST_PATH})`;
+        const waiting = outbox.length ? `\n\n${outbox.length} alert(s) are waiting to be sent to Telegram.` : "";
+        return `## Watchlist (${watches.length})\n\n${watches.map(describe).join("\n")}${waiting}`;
+      })
+  );
 
-  server.tool(
+  server.registerTool(
     "watch_remove",
-    "Stop watching a listing or saved search.",
-    { id: z.string().describe("Watch id from watch_list, e.g. 'w3'") },
-    async ({ id }) => {
-      const w = removeWatch(id);
-      return w ? text(`Removed ${id}: ${w.kind === "item" ? w.title : `search "${w.query}"`}`) : text(`No watch with id ${id}.`, true);
-    }
+    {
+      description: "Stop watching a listing or saved search.",
+      inputSchema: { id: z.string().trim().describe("Watch id from watch_list, e.g. 'w3'") },
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+    },
+    (a) =>
+      reply(() => {
+        const w = removeWatch(a.id);
+        if (!w) throw new Error(`there is no watch with id ${a.id}.`);
+        return `Removed ${a.id}: ${w.kind === "item" ? w.title : `search "${w.query}"`}`;
+      })
   );
 
-  server.tool(
+  server.registerTool(
     "watch_check",
-    "Check all watches now (or one by id) and report price drops, sold listings and new search matches. Updates the saved state, so the scheduled checker won't alert the same thing again.",
-    { id: z.string().optional().describe("Only check this watch id") },
-    async ({ id }) => {
-      try {
-        const r = await runChecks(id);
-        const body = r.events.length ? formatEvents(r.events) : "No changes.";
-        return text(`Checked ${r.checked} watch(es).\n\n${body}${r.errors.length ? `\n\nErrors:\n${r.errors.join("\n")}` : ""}`);
-      } catch (e: any) {
-        return text(`Error: ${e.message}`, true);
-      }
-    }
+    {
+      description:
+        "Check all watches now (or one by id) and report price drops, sold listings and new search matches. Updates the saved state, so the scheduled checker won't alert the same thing again.",
+      inputSchema: { id: z.string().trim().optional().describe("Only check this watch id") },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+    },
+    (a) =>
+      reply(async () => {
+        const r = await runChecks(ebayClient, { onlyId: a.id });
+        if (!r) return "Another check is running right now. Try again in a minute.";
+        const errors = r.errors.length ? `\n\nCouldn't check:\n${r.errors.map((e) => `- ${e}`).join("\n")}` : "";
+        return `Checked ${r.checked} watch(es).\n\n${r.events.length ? formatEvents(r.events) : "No changes."}${errors}`;
+      })
   );
 }
