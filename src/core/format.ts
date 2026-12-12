@@ -1,6 +1,8 @@
 import { Listing, SearchResult, itemLink } from "./types.js";
 import { amount } from "./browse.js";
 import { inStock, isVariationGroup, readItem, variationIdOf } from "./item.js";
+import { descriptionOf } from "./htmlText.js";
+import { listingPhotos } from "./photos.js";
 
 export const NO_ZIP_TIP = "No buyer ZIP is set, so eBay can't quote some shipping. Pass `zip` for full totals.";
 
@@ -78,8 +80,32 @@ export function formatVariations(items: any[]): string {
   return out;
 }
 
+/** Characters of the seller's description shown unless the whole of it is asked for. */
+export const DESCRIPTION_CHARS = 3000;
+const MAX_DESCRIPTION_CHARS = 20_000;
+
+/** The seller's full description (what eBay hides behind "See full description"), as quoted text. */
+function formatDescription(data: any, item: any, full: boolean): string {
+  const text = descriptionOf(data);
+  if (!text) {
+    return item.shortDescription
+      ? `\n**Description** (eBay's short summary; the seller's full description has no text, often only pictures):\n> ${String(item.shortDescription).slice(0, 600)}\n`
+      : "";
+  }
+  const limit = full ? MAX_DESCRIPTION_CHARS : DESCRIPTION_CHARS;
+  const shown = [...text].length > limit ? `${[...text].slice(0, limit).join("")}…` : text;
+  let out = `\n**Seller's full description** (the seller's own words, not checked by eBay):\n`;
+  out += shown.split("\n").map((l) => `> ${l}`).join("\n") + "\n";
+  if (shown !== text) {
+    out += full
+      ? `_Cut at ${limit.toLocaleString("en-US")} of ${text.length.toLocaleString("en-US")} characters._\n`
+      : `_Cut at ${limit.toLocaleString("en-US")} of ${text.length.toLocaleString("en-US")} characters. Call again with full_description: true for all of it._\n`;
+  }
+  return out;
+}
+
 /** Everything worth knowing before buying one listing. */
-export function formatItem(data: any): string {
+export function formatItem(data: any, opts: { fullDescription?: boolean } = {}): string {
   const group = isVariationGroup(data);
   if (group && !data.items.length) return "eBay returned no options for this listing.";
   // Options share the seller, condition, shipping and returns, so any one of them can stand in.
@@ -111,6 +137,8 @@ export function formatItem(data: any): string {
   }
   const sold = item.estimatedAvailabilities?.[0]?.estimatedSoldQuantity;
   if (sold && !group) lines.push(`**Sold so far:** ${sold}`);
+  const photos = listingPhotos(data).urls.length;
+  lines.push(`**Photos:** ${photos ? `${photos} — look at them with item_photos` : "none"}`);
 
   let out = `## ${item.title}\n\n${lines.map((l) => `- ${l}`).join("\n")}\n`;
   if (group) {
@@ -119,7 +147,7 @@ export function formatItem(data: any): string {
     const aspects = (item.localizedAspects ?? []).slice(0, 25);
     if (aspects.length) out += `\n**Item specifics:**\n${aspects.map((a: any) => `- ${a.name}: ${a.value}`).join("\n")}\n`;
   }
-  if (item.shortDescription) out += `\n**Description:** ${String(item.shortDescription).slice(0, 600)}\n`;
+  out += formatDescription(data, item, !!opts.fullDescription);
   const id = item.legacyItemId ?? "";
   return `${out}\n${id ? itemLink(id, group ? undefined : variationIdOf(item).replace(/^0$/, "")) : item.itemWebUrl ?? ""}\n`;
 }

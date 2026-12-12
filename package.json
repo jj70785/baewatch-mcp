@@ -1,6 +1,6 @@
 {
   "name": "baewatch-mcp",
-  "version": "3.0.0",
+  "version": "3.1.0",
   "description": "MCP server for eBay price research and deal hunting",
   "main": "dist/index.js",
   "scripts": {

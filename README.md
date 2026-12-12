@@ -18,11 +18,39 @@ Runs on your own computer (Claude Code, Claude Desktop, Hermes), or on claude.ai
 | `test_ebay_connection` | Live check: gets a token and runs a 1-result search |
 | `search_active` | Search current listings: condition, price range, category, sort, Buy It Now / auction, shipping, seller feedback, bids and time left |
 | `price_check` | Market price from up to 100 comps whose titles name the exact item, with parts, accessories, broken or locked units and outliers filtered out; shows the median per condition; compares an asking price |
-| `item_details` | Vet one listing: item specifics, condition notes, seller, ship-from, returns, quantity sold, and the price and stock of each option (color, storage) |
+| `item_details` | Vet one listing: item specifics, condition notes, seller, ship-from, returns, quantity sold, photo count, the price and stock of each option (color, storage), and the seller's **full description** |
+| `item_photos` | Look at a listing's photos: all of them or some (`"1-4"`, `"2,5"`), in low, medium or high quality |
 | `watch_item` | Track a listing: alerts on a price drop of $1 or more, an optional target price, the last hour of an auction, or when it sells/ends |
 | `watch_search` | Save a search: alerts on new Buy It Now listings in a price range (junk titles skipped; optional required words and category) |
 | `watch_list` / `watch_remove` | Show or delete watches |
 | `watch_check` | Run the checks now and report what changed |
+
+### Descriptions and photos
+
+eBay's listing page and search results show a short summary, and hide the seller's own text behind
+"See full description". That text is often where the defects are. `item_details` shows it, cleaned
+up into plain text, quoted, and cut at 3,000 characters unless you pass `full_description: true` (up to
+20,000). Example, a Wireless Depot listing whose summary only says "Model Number: A2848. Color: Black
+Titanium.":
+
+```
+**Seller's full description** (the seller's own words, not checked by eBay):
+> Screen is lifting. Back camera randomly works and has a glare. Front camera does not work.
+> Face ID does not work. Randomly restarts itself.
+```
+
+`item_photos` hands Claude the pictures themselves, numbered in the seller's order:
+
+| Input | Values | Default |
+|-------|--------|---------|
+| `item` | item number or listing link (a link with `?var=` picks that option's photos) | — |
+| `photos` | `"all"`, `"3"`, `"1-4"`, `"1,3,5-7"` | `"all"` (a listing has at most 24) |
+| `quality` | `low` 500 px, about 250 tokens a photo · `medium` 960 px, about 900 · `high` 1600 px, about 1,600 | `medium` |
+
+Photos fill Claude's context, so the tool description tells Claude to look at all of them at `low` first,
+then only the interesting ones at `high` (cracks, battery-health screens, serial stickers). A photo that
+fails to download is reported with its link; the others still come through. On claude.ai the photos are
+fetched without the eBay key, which only goes to `api.ebay.com`.
 
 > **No sold-price data.** eBay shut down the Finding API (`findCompletedItems`) in Feb 2025, and its
 > replacement (Marketplace Insights API) is restricted to approved partners. `price_check` uses current
@@ -69,7 +97,7 @@ Add this to `claude_desktop_config.json` (Settings > Developer > Edit Config), t
 ### claude.ai (web and phone)
 
 claude.ai can't reach a server on your computer. The `onedoor/` folder is a small hosted version for
-[OneDoor](https://onedoor.team) with `search_active`, `price_check` and `item_details`. It runs the same code from
+[OneDoor](https://onedoor.team) with `search_active`, `price_check`, `item_details` and `item_photos`. It runs the same code from
 `src/core`. Price tracking isn't included: that stays on the machine with the cron job.
 
 1. Run `npm run onedoor` to copy `src/core` into `onedoor/core`.
@@ -121,6 +149,8 @@ Once eBay credentials are configured, just talk to Claude naturally:
 
 > "Tell me when a MacBook Pro with an i9 shows up under $250"
 
+> "Read the full description of this listing and look at the photos. Anything wrong with it?"
+
 Claude will automatically pick the right BAEWATCH tool.
 
 ## Project Structure
@@ -135,6 +165,8 @@ baewatch-mcp/
 │   │   ├── priceCheck.ts # Picks the comps and writes the price check
 │   │   ├── titles.ts     # Junk and accessory filter, word matching
 │   │   ├── item.ts       # Reads one listing: price, shipping, auction, sold
+│   │   ├── photos.ts     # Listing photos: pick, resize through eBay's address, download
+│   │   ├── htmlText.ts   # Seller description HTML to plain text
 │   │   ├── format.ts     # Output text
 │   │   └── stats.ts, types.ts, descriptions.ts
 │   ├── ebay/             # Keys (config.ts) and the access token (node.ts)
