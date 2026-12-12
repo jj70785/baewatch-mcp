@@ -15,6 +15,7 @@ export const TOOLS = {
     "",
     "Photos cost context, so a good pattern for a listing with many photos is: all at low first, then only the interesting ones at high (for example photos \"2,5\" quality \"high\").",
     "On a listing with options it shows the photos of one option; pass a link with ?var= for another. A photo that can't be downloaded is reported with its link instead of stopping the call.",
+    "Some apps only show you the first few pictures of one call and list the rest as file paths (Hermes shows 4). If you can't see a photo this text lists, ask for 4 at a time, e.g. photos \"5-8\".",
   ].join("\n"),
 } as const;
 

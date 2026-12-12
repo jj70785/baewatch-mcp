@@ -49,7 +49,8 @@ Titanium.":
 
 Photos fill Claude's context, so the tool description tells Claude to look at all of them at `low` first,
 then only the interesting ones at `high` (cracks, battery-health screens, serial stickers). A photo that
-fails to download is reported with its link; the others still come through. On claude.ai the photos are
+fails to download is reported with its link; the others still come through. Hermes shows its model at most 4
+pictures per tool call, so there Claude asks for photos 4 at a time. On claude.ai the photos are
 fetched without the eBay key, which only goes to `api.ebay.com`.
 
 > **No sold-price data.** eBay shut down the Finding API (`findCompletedItems`) in Feb 2025, and its
