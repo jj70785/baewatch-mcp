@@ -2,8 +2,9 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { INPUTS, TOOLS } from "../core/descriptions.js";
 import { formatItem, formatSearch } from "../core/format.js";
+import { itemPhotos, QUALITY_NAMES } from "../core/photos.js";
 import { priceCheck } from "../core/priceCheck.js";
-import { BUYING_NAMES, CONDITION_NAMES, SORT_NAMES } from "../core/types.js";
+import { BUYING_NAMES, CONDITION_NAMES, SORT_NAMES, errorText } from "../core/types.js";
 import { loadConfig } from "../ebay/config.js";
 import { ebayClient } from "../ebay/node.js";
 import { reply } from "./result.js";
@@ -105,7 +106,41 @@ export function registerEbayTools(server: McpServer): void {
 
   server.registerTool(
     "item_details",
-    { description: TOOLS.itemDetails, inputSchema: { item: z.string().describe(INPUTS.item), zip }, annotations: readsEbay },
-    (a) => reply(async () => formatItem(await ebayClient().item(a.item, a.zip)))
+    {
+      description: TOOLS.itemDetails,
+      inputSchema: {
+        item: z.string().describe(INPUTS.item),
+        full_description: z.boolean().default(false).describe(INPUTS.fullDescription),
+        zip,
+      },
+      annotations: readsEbay,
+    },
+    (a) => reply(async () => formatItem(await ebayClient().item(a.item, a.zip), { fullDescription: a.full_description }))
+  );
+
+  server.registerTool(
+    "item_photos",
+    {
+      description: TOOLS.itemPhotos,
+      inputSchema: {
+        item: z.string().describe(INPUTS.item),
+        photos: z.string().default("all").describe(INPUTS.photos),
+        quality: z.enum(QUALITY_NAMES).default("medium").describe(INPUTS.quality),
+      },
+      annotations: readsEbay,
+    },
+    async (a) => {
+      try {
+        const { text, photos } = await itemPhotos(ebayClient(), (url, init) => fetch(url, init), a);
+        const content: ({ type: "text"; text: string } | { type: "image"; data: string; mimeType: string })[] = [{ type: "text", text }];
+        for (const p of photos) {
+          if (!p.image) continue;
+          content.push({ type: "text", text: `Photo ${p.number}:` }, { type: "image", data: p.image.data, mimeType: p.image.mimeType });
+        }
+        return { content };
+      } catch (e) {
+        return { content: [{ type: "text" as const, text: `Error: ${errorText(e)}` }], isError: true };
+      }
+    }
   );
 }
