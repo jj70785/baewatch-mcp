@@ -1,4 +1,10 @@
-import { PriceStats } from "../ebay/types.js";
+export interface PriceStats {
+  average: number;
+  lowest: number;
+  highest: number;
+  median: number;
+  count: number;
+}
 
 const round = (n: number) => Math.round(n * 100) / 100;
 

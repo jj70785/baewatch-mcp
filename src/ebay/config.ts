@@ -1,85 +1,63 @@
-import * as fs from "fs";
-import * as path from "path";
-import { AppConfig, ConfigStatus } from "./types.js";
+import fs from "fs";
+import path from "path";
+import { isZip } from "../core/browse.js";
 
 /**
- * Credentials can come from environment variables (handy for Hermes / other
- * MCP hosts) or from config/config.json. Env vars win when both are set.
+ * Credentials come from environment variables (handy for MCP hosts) or from
+ * config/config.json. Environment variables win when both are set.
  *
- *   EBAY_APP_ID   App ID (Client ID)
- *   EBAY_CERT_ID  Cert ID (Client Secret)
- *   EBAY_ZIP      Buyer ZIP code, so eBay returns real shipping costs (optional)
- *   EBAY_ENV      "production" (default) or "sandbox"
- *   BAEWATCH_CONFIG  Alternate path to a config.json
+ *   EBAY_APP_ID      App ID (Client ID)
+ *   EBAY_CERT_ID     Cert ID (Client Secret)
+ *   EBAY_ZIP         Buyer ZIP code, so eBay quotes real shipping (optional, recommended)
+ *   EBAY_ENV         "production" (default) or "sandbox"
+ *   BAEWATCH_CONFIG  Another path for config.json
  */
-export const CONFIG_PATH =
-  process.env.BAEWATCH_CONFIG || path.join(__dirname, "../../config/config.json");
+export const CONFIG_PATH = process.env.BAEWATCH_CONFIG || path.join(__dirname, "../../config/config.json");
 
-const isPlaceholder = (val: string | undefined) =>
-  !val || val.startsWith("YOUR_") || val.trim() === "";
+export interface Config {
+  appId: string;
+  certId: string;
+  /** 5 digits, or "" when missing or unusable. */
+  zip: string;
+  badZip: boolean;
+  sandbox: boolean;
+  /** The config file in use, or null when only environment variables are. */
+  file: string | null;
+  /** What has to be fixed before eBay can be called. Empty = ready. */
+  problems: string[];
+}
 
-function readConfigFile(): { exists: boolean; config: Partial<AppConfig> | null; error?: string } {
-  if (!fs.existsSync(CONFIG_PATH)) return { exists: false, config: null };
+export function loadConfig(): Config {
+  let fromFile: Record<string, unknown> = {};
+  let file: string | null = null;
+  const problems: string[] = [];
   try {
-    return { exists: true, config: JSON.parse(fs.readFileSync(CONFIG_PATH, "utf-8")) };
-  } catch {
-    return { exists: true, config: null, error: `${CONFIG_PATH} contains invalid JSON.` };
+    const text = fs.readFileSync(CONFIG_PATH, "utf-8").replace(/^﻿/, "");
+    file = CONFIG_PATH;
+    fromFile = JSON.parse(text)?.ebay ?? {};
+  } catch (e: any) {
+    // Never quote the parser's message: it can contain a piece of the file, so a piece of a key.
+    if (e.code !== "ENOENT") problems.push(`${CONFIG_PATH} can't be read (is it valid JSON?)`);
   }
-}
 
-function resolve(): { config: AppConfig; fileExists: boolean; fileError?: string } {
-  const file = readConfigFile();
-  const ebay = file.config?.ebay ?? ({} as Partial<AppConfig["ebay"]>);
-  const pick = (env: string | undefined, fromFile: string | undefined) =>
-    !isPlaceholder(env) ? env!.trim() : !isPlaceholder(fromFile) ? fromFile!.trim() : "";
-
-  return {
-    fileExists: file.exists,
-    fileError: file.error,
-    config: {
-      ebay: {
-        appId: pick(process.env.EBAY_APP_ID, ebay.appId),
-        certId: pick(process.env.EBAY_CERT_ID, ebay.certId),
-        zip: pick(process.env.EBAY_ZIP, ebay.zip),
-        environment:
-          (process.env.EBAY_ENV || ebay.environment) === "sandbox" ? "sandbox" : "production",
-      },
-      defaults: {
-        resultsLimit: file.config?.defaults?.resultsLimit ?? 10,
-        marketplace: file.config?.defaults?.marketplace ?? "EBAY_US",
-      },
-    },
+  const pick = (env: string | undefined, saved: unknown): string => {
+    for (const v of [env, saved]) {
+      const s = v === undefined || v === null ? "" : String(v).trim();
+      if (s && !s.startsWith("YOUR_")) return s;
+    }
+    return "";
   };
-}
+  const appId = pick(process.env.EBAY_APP_ID, fromFile.appId);
+  const certId = pick(process.env.EBAY_CERT_ID, fromFile.certId);
+  const givenZip = pick(process.env.EBAY_ZIP, fromFile.zip);
+  const zip = givenZip.replace(/-\d{4}$/, "");
 
-export function checkConfigStatus(): ConfigStatus {
-  const { config, fileExists, fileError } = resolve();
-  const details = {
-    configFile: fileExists ? CONFIG_PATH : null,
-    hasAppId: !!config.ebay.appId,
-    hasCertId: !!config.ebay.certId,
-    zip: config.ebay.zip || null,
-    environment: config.ebay.environment,
-  };
+  // A broken file doesn't matter when the environment supplies both keys.
+  if (appId && certId) problems.length = 0;
+  if (!appId) problems.push("the App ID is missing (EBAY_APP_ID, or appId in the config file)");
+  if (!certId) problems.push("the Cert ID is missing (EBAY_CERT_ID, or certId in the config file)");
 
-  const missing: string[] = [];
-  if (!details.hasAppId) missing.push("appId (EBAY_APP_ID)");
-  if (!details.hasCertId) missing.push("certId (EBAY_CERT_ID)");
-
-  if (missing.length > 0) {
-    return {
-      configured: false,
-      message:
-        (fileError ? fileError + " " : "") +
-        `Missing: ${missing.join(", ")}. Set the env vars or copy config/config.example.json to config/config.json.`,
-      details,
-    };
-  }
-  return { configured: true, message: "eBay credentials are configured.", details };
-}
-
-export function loadConfig(): AppConfig {
-  const status = checkConfigStatus();
-  if (!status.configured) throw new Error(status.message);
-  return resolve().config;
+  const sandbox = pick(process.env.EBAY_ENV, fromFile.environment).toLowerCase() === "sandbox";
+  // A bad ZIP only costs some shipping quotes, so it doesn't stop anything.
+  return { appId, certId, zip: isZip(zip) ? zip : "", badZip: !!zip && !isZip(zip), sandbox, file, problems };
 }
