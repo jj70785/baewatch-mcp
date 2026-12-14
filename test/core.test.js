@@ -62,6 +62,7 @@ test("junk titles", () => {
     "Laptop Fail Battery 80%", "Laptop No OS/AC/SSD", "iPhone 13 No Issues, cracked back glass", "iPhone 13 No iCloud, Cracked Screen",
     "iPhone No iCloud lock / broken face id", "iPhone not locked, for parts", "iPhone no damage or repairs, locked", "iPhone ESN BAD", "Laptop boot loop",
     "Laptop not turning on", "iPhone 13 (Parts)", "Switch lines on screen", "iPhone lot of 5", "AirPods Pro Right Side Only", "Steam Deck LCD Screen Replacement", "iPhone 13 faulty", "Xbox AS-IS", "Switch dead battery",
+    "Galaxy S23 Unlocked 256GB *HEAVY IMAGE BURN*", "Galaxy S23 Ultra screen burn-in", "S23 Ultra burned in display", "Pixel 7 minor burn", "S22 burn in",
   ]) assert.equal(isJunkTitle(t), true, t);
   for (const t of [
     "iPhone 13 Unlocked - No Issues", "MacBook Pro No MDM No iCloud Lock", "Steam Deck LCD 64GB", "Desk lamp No Assembly Required",
@@ -69,6 +70,7 @@ test("junk titles", () => {
     "iPhone 13 Locked to Verizon", "iPhone never repaired no cracks or issues", "Switch OLED Tablet Only", "MacBook New Battery", "iPhone Clean iCloud", "iPhone AT&T Sim Locked", "iPhone T-Mobile (Locked)",
     "iPhone Verizon Wireless Locked", "PS4 Region Locked", "TI-84 Plus LCD Display", "iPhone Crack Free", "Laptop No Battery Issues", "Phone no screen burn",
     "SSD READ/WRITE 7450MB/s", "SSD READ SPEED 7450", "iPhone Fully Unlocked",
+    "Galaxy S23 Ultra No Burn-In", "S23 Ultra no image burn", "Galaxy S23 Ultra no burn or cracks", "Burner phone prepaid",
   ]) assert.equal(isJunkTitle(t), false, t);
   assert.equal(isJunkTitle("MSI B550 Motherboard", "B550 motherboard"), false);
   assert.equal(isJunkTitle("MSI B550 Motherboard broken", "B550 motherboard"), true);
@@ -109,6 +111,19 @@ test("search sends the right request", async () => {
   for (const part of ["q=iphone 13", "limit=200", "conditionIds:{1500|1750}", "price:[10..20],priceCurrency:USD", "sort=price", "category_ids=9355"])
     assert.ok(url.includes(part), part);
   assert.equal(headers["X-EBAY-C-ENDUSERCTX"], "contextualLocation=country%3DUS%2Czip%3D90210");
+});
+
+test("searches can leave sellers out, and listings name their seller", async () => {
+  const seller = { username: "wirelesssdepot", feedbackPercentage: "98.7", feedbackScore: 15234 };
+  const { client, calls } = fake([page([summary("Galaxy S23 Ultra", 300, { seller })])]);
+  const r = await client.search("s23 ultra", { excludeSellers: [" wirelesssdepot ", "phone-ink"] });
+  assert.ok(calls[0].url.includes("excludeSellers:{wirelesssdepot|phone-ink}"), calls[0].url);
+  assert.deepEqual([r.listings[0].seller, r.listings[0].sellerScore, r.listings[0].sellerPercent], ["wirelesssdepot", 15234, 98.7]);
+  assert.match(formatSearch(r, false), /seller wirelesssdepot 98\.7% \(15,234\)/);
+  await assert.rejects(client.search("x", { excludeSellers: ["a|b"] }), /isn't an eBay username/);
+  assert.equal(calls.length, 1);
+  const bare = await fake([page([summary("x", 5)])]).client.search("x");
+  assert.deepEqual([bare.listings[0].seller, bare.listings[0].sellerScore], [null, null]);
 });
 
 test("bad searches fail instead of returning wrong results", async () => {
