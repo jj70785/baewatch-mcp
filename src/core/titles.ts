@@ -1,13 +1,13 @@
 /** Reading listing titles: spotting broken or partial items, and matching required words. */
 
 // Reassuring phrases, taken out before looking for bad ones: "No issues", "never repaired", "iCloud unlocked"…
-const PROBLEM = "(?:issues?|problems?|damage[ds]?|crack(?:s|ed)?|broken|defects?|faults?|faulty|repairs?|repaired|for parts|parts only|dead pixels?|burn[- ]?in|read desc\\w*)";
+const PROBLEM = "(?:issues?|problems?|damage[ds]?|crack(?:s|ed)?|broken|defects?|faults?|faulty|repairs?|repaired|for parts|parts only|dead pixels?|burn(?:[- ]?in)?|read desc\\w*)";
 const LOCK = "(?:(?:icloud|activation|mdm|bios|frp|google|account)(?:[ -]?lock(?:ed|s)?)?|locked|locks?)";
 const CARRIER = "(?:at&t|att|verizon|t-?mobile|tmobile|sprint|cricket|metro(?:pcs)?|xfinity|spectrum|visible|boost|tracfone|straight talk|us cellular|carrier|network|sim|region)";
 const FINE = [
   // Only "or" and "nor" carry the "no" over: "No issues, cracked glass" is cracked.
   new RegExp(`\\b(?:no|not|zero|without|w/o|never|nothing|isn'?t|free of)\\s+(?:(?:any|known|been|an?)\\s+)*(?:${PROBLEM}|${LOCK})\\b(?:\\s*/\\s*${LOCK}\\b|\\s+n?or\\s+(?:any\\s+)?(?:${PROBLEM}|${LOCK})\\b)*`, "g"),
-  /\bno (?:battery|screen|power|display|charging) (?:issues?|problems?|damage|burn|cracks?|defects?)\b/g,
+  /\bno (?:battery|screen|image|power|display|charging) (?:issues?|problems?|damage|burn|cracks?|defects?)\b/g,
   /\b(?:crack|damage|issue|problem|defect)s?[ -]free\b/g,
   /\b(?:icloud|mdm|activation|google|frp|bios)(?:[ -]?lock)?[ -]?(?:unlocked|free|removed|clean|clear(?:ed)?|off)\b/g,
   /\bclean (?:icloud|mdm|esn|imei)\b/g,
@@ -22,7 +22,8 @@ const JUNK = new RegExp(
     "(?:not|non)[- ]?(?:working|functional|functioning|tested)", "untested", "does(?:n'?t| not) (?:work|power|turn|charge|boot)",
     "not (?:turning on|charging|powering|booting)", "wo(?:n'?t|nt) (?:turn|power|boot|charge|start)", "no (?:power|post|display|boot)", "boot ?loop\\w*",
     "faulty", "defects?", "defective", "broken", "crack(?:s|ed)?", "damaged?", "issues?", "problems?",
-    "dead (?:unit|board|on arrival|pixels?)", "(?:is|completely|totally) dead", "lines (?:on|in) (?:the )?(?:screen|display|lcd)",
+    "dead (?:unit|board|on arrival|pixels?)", "burn(?:ed|t)?[- ]?in", "(?:image|screen|display|oled|heavy|light|minor|slight|faint|some|bad) burns?",
+    "(?:screen|display|image) ghosting", "(?:is|completely|totally) dead", "lines (?:on|in) (?:the )?(?:screen|display|lcd)",
     "bad [a-z]+", "(?:esn|imei|battery) (?:is )?bad", "(?:fail(?:s|ed|ing)?|poor|swollen|service|weak|dead) (?:batt(?:ery)?|screen|display|lcd|port|fan)", "blacklisted",
     "locked", "(?:bios|activation|icloud|mdm|frp|google|account)[ -]?lock", "icloud", "mdm",
     "(?:box|charger|case|cover|screen|lcd|display|board|cable|dock|shell|manual|lid|keyboard|earbuds?|left|right|left side|right side) only", "empty box",

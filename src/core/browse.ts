@@ -1,4 +1,4 @@
-import { BUYING_FILTERS, CONDITIONS, EbayError, Listing, SearchOptions, SearchResult, SORTS, errorText, itemLink } from "./types.js";
+import { BUYING_FILTERS, CONDITIONS, EbayError, Listing, SearchOptions, SearchResult, SELLER_NAME, SORTS, errorText, itemLink } from "./types.js";
 
 /**
  * eBay Browse API client with no Node-only code, so the local MCP server and the
@@ -82,6 +82,9 @@ function toListing(item: any): Listing | null {
     categoryId,
     categoryName: item.categories?.find((c: any) => String(c.categoryId) === categoryId)?.categoryName ?? "",
     sellerFeedback: sellerFeedback(item.seller),
+    seller: typeof item.seller?.username === "string" && item.seller.username ? item.seller.username : null,
+    sellerScore: amount(item.seller?.feedbackScore),
+    sellerPercent: amount(item.seller?.feedbackPercentage),
   };
 }
 
@@ -153,6 +156,10 @@ export function createBrowseClient(deps: BrowseDeps): BrowseClient {
       if (minPrice !== undefined || maxPrice !== undefined) {
         filters.push(`price:[${minPrice ?? ""}..${maxPrice ?? ""}]`, "priceCurrency:USD");
       }
+      const excluded = (opts.excludeSellers ?? []).map((n) => n.trim()).filter(Boolean);
+      const bad = excluded.find((n) => !SELLER_NAME.test(n));
+      if (bad !== undefined) throw new Error(`"${bad}" isn't an eBay username (no spaces, |, {, }, : or commas).`);
+      if (excluded.length) filters.push(`excludeSellers:{${excluded.join("|")}}`);
       const params = new URLSearchParams({
         q: query.trim(),
         limit: String(Math.min(Math.max(Math.trunc(opts.limit ?? 10), 1), 200)),

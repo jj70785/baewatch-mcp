@@ -52,6 +52,14 @@ export interface SearchWatch {
   mustInclude?: string[];
   /** Optional eBay category id (175672 = Laptops & Netbooks). */
   categoryId?: string;
+  /** eBay usernames whose listings never alert. */
+  excludeSellers?: string[];
+  /** Skip sellers with fewer feedback ratings than this. */
+  minSellerFeedback?: number;
+  /** Skip sellers whose positive feedback is below this percent. */
+  minSellerPercent?: number;
+  /** Skip listings with several options (models, sizes): their price is only the cheapest option's. */
+  skipMultiOption?: boolean;
   addedAt: string;
   lastCheck?: string;
   /** Item ids already reported (or present when the watch started). */

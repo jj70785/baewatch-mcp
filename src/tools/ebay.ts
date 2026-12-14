@@ -59,6 +59,11 @@ export function registerEbayTools(server: McpServer): void {
         category_id: categoryId,
         limit: z.number().int().min(1).max(50).default(10).describe(INPUTS.limit),
         zip,
+        exclude_sellers: z
+          .array(z.string().trim().min(1))
+          .max(100)
+          .optional()
+          .describe("eBay usernames to leave out, e.g. ['wirelesssdepot'], when one seller fills the results"),
       },
       annotations: readsEbay,
     },
@@ -66,6 +71,7 @@ export function registerEbayTools(server: McpServer): void {
       reply(async () => {
         const ebay = ebayClient();
         const found = await ebay.search(a.query, {
+          excludeSellers: a.exclude_sellers,
           condition: a.condition,
           minPrice: a.min_price,
           maxPrice: a.max_price,

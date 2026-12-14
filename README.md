@@ -16,12 +16,13 @@ Runs on your own computer (Claude Code, Claude Desktop, Hermes), or on claude.ai
 |------|-------------|
 | `ebay_status` | Check whether credentials are configured (no API call) |
 | `test_ebay_connection` | Live check: gets a token and runs a 1-result search |
-| `search_active` | Search current listings: condition, price range, category, sort, Buy It Now / auction, shipping, seller feedback, bids and time left |
+| `search_active` | Search current listings: condition, price range, category, sort, Buy It Now / auction, sellers to leave out; shows shipping, seller name and feedback, bids and time left |
 | `price_check` | Market price from up to 100 comps whose titles name the exact item, with parts, accessories, broken or locked units and outliers filtered out; shows the median per condition; compares an asking price |
 | `item_details` | Vet one listing: item specifics, condition notes, seller, ship-from, returns, quantity sold, photo count, the price and stock of each option (color, storage), and the seller's **full description** |
 | `item_photos` | Look at a listing's photos: all of them or some (`"1-4"`, `"2,5"`), in low, medium or high quality |
 | `watch_item` | Track a listing: alerts on a price drop of $1 or more, an optional target price, the last hour of an auction, or when it sells/ends |
-| `watch_search` | Save a search: alerts on new Buy It Now listings in a price range (junk titles skipped; optional required words and category) |
+| `watch_search` | Save a search: alerts on new Buy It Now listings in a price range (junk titles skipped; optional required words, category, seller rules, and skipping multi-option listings) |
+| `watch_edit` | Change a saved search's price range, words or seller rules without starting over |
 | `watch_list` / `watch_remove` | Show or delete watches |
 | `watch_check` | Run the checks now and report what changed |
 
@@ -138,6 +139,23 @@ Leave `EBAY_ZIP` out if the ZIP is in `config.json`. Two checks never run at the
 
 Each copy of BAEWATCH has its own watchlist, so add watches on the machine that runs the cron job.
 
+### Keeping saved searches quiet
+
+Some sellers post dozens of defective or locked units a day, and one of them can bury a search. Saved searches have
+rules for that, set with `watch_search` or changed later with `watch_edit`:
+
+| Option | What it does |
+|--------|--------------|
+| `exclude_sellers` | eBay usernames that never alert, e.g. `["wirelesssdepot"]` (any case). eBay is asked to leave them out too, so they can't fill the newest 200 results and push other listings out of view. `watch_edit` also takes `add_exclude_sellers` to add to the list |
+| `min_seller_feedback` | Skip sellers with fewer feedback ratings, e.g. `50`, to cut brand-new accounts |
+| `min_seller_percent` | Skip sellers below this positive-feedback percent, e.g. `98` |
+| `skip_multi_option` | Skip listings with a model or size menu ("NEW S25 Ultra/S24 Ultra/S23 Ultra"). eBay shows the cheapest option's price, often for another model, so these alert at prices you can't get |
+
+Saving or editing a search lists the sellers with the most current matches, so a flooding seller shows up straight away.
+Listings already on sale when you save or edit a search are never alerted. Each check sends at most 3 new listings per
+search, the cheapest, and one summary of the rest with who is selling them and a link to the eBay search. Titles about
+screen burn-in are skipped like other defects.
+
 ## Usage Examples
 
 Once eBay credentials are configured, just talk to Claude naturally:
@@ -149,6 +167,8 @@ Once eBay credentials are configured, just talk to Claude naturally:
 > "What do used Nintendo Switch OLEDs go for right now?"
 
 > "Tell me when a MacBook Pro with an i9 shows up under $250"
+
+> "Watch for S23 Ultras under $350, but not from wirelesssdepot, and only sellers with 98% or better"
 
 > "Read the full description of this listing and look at the photos. Anything wrong with it?"
 

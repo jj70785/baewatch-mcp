@@ -2,7 +2,7 @@ import { BrowseClient } from "../core/browse.js";
 import { timeLeft } from "../core/format.js";
 import { isVariationGroup, ItemState, readItem } from "../core/item.js";
 import { isAccessoryTitle, isJunkTitle, titleHas } from "../core/titles.js";
-import { clip, EbayError, errorText, FOR_PARTS_ID, Listing, money } from "../core/types.js";
+import { clip, EbayError, errorText, FOR_PARTS_ID, Listing, money, sellerKey } from "../core/types.js";
 import { ItemWatch, readStore, saveChecked, SearchWatch, Watch, WatchEvent, withCheckLock } from "./store.js";
 
 const MAX_HISTORY = 200;
@@ -13,7 +13,7 @@ const SEARCH_LIMIT = 200;
  * rules, or with a ZIP added or removed, then absorbs the old listings that lets in instead of
  * announcing them all.
  */
-const SEARCH_RULES = 2;
+const SEARCH_RULES = 3;
 const DAY_MS = 24 * 60 * 60_000;
 /** Tell the owner about a watch that fails this many times in a row while others work. */
 const WATCH_FAILURES = 3;
@@ -23,6 +23,11 @@ const MIN_DROP = 1;
 const ENDING_SOON_MS = 60 * 60_000;
 /** eBay's price filter ignores shipping, so ask for a bit below the minimum total. */
 const SHIPPING_ALLOWANCE = 40;
+/**
+ * New listings one saved search may alert in one check. A seller who lists dozens at once
+ * would otherwise bury everything else; the rest go into one summary alert.
+ */
+export const MAX_SEARCH_ALERTS = 3;
 
 const cents = (n: number) => Math.round(n * 100) / 100;
 
@@ -126,7 +131,10 @@ export function compareItem(w: ItemWatch, state: ItemState | null, now = Date.no
   return events;
 }
 
-export type SearchSpec = Pick<SearchWatch, "query" | "maxTotal" | "minTotal" | "condition" | "exclude" | "mustInclude" | "categoryId">;
+export type SearchSpec = Pick<
+  SearchWatch,
+  "query" | "maxTotal" | "minTotal" | "condition" | "exclude" | "mustInclude" | "categoryId" | "excludeSellers" | "minSellerFeedback" | "minSellerPercent" | "skipMultiOption"
+>;
 export type Match = Listing & { total: number };
 export interface Found {
   matches: Match[];
@@ -136,7 +144,29 @@ export interface Found {
   rules: string;
 }
 
-/** Current Buy It Now matches for a saved search: in range, with the right words, and no junk. */
+/**
+ * Whether the seller passes the search's seller rules. A seller eBay didn't name can't be
+ * excluded by name, but with a feedback minimum set, unknown feedback counts as too little.
+ */
+export function sellerAllowed(l: Pick<Listing, "seller" | "sellerScore" | "sellerPercent">, w: SearchSpec): boolean {
+  if (l.seller && (w.excludeSellers ?? []).some((x) => sellerKey(x) === sellerKey(l.seller!))) return false;
+  if (w.minSellerFeedback && (l.sellerScore ?? -1) < w.minSellerFeedback) return false;
+  if (w.minSellerPercent && (l.sellerPercent ?? -1) < w.minSellerPercent) return false;
+  return true;
+}
+
+/** "wirelesssdepot 52, phone-ink 3": the sellers with the most listings, most first. */
+export function topSellers(listings: Pick<Listing, "seller">[], n = 3): string {
+  const counts = new Map<string, number>();
+  for (const l of listings) counts.set(l.seller ?? "unknown seller", (counts.get(l.seller ?? "unknown seller") ?? 0) + 1);
+  return [...counts].sort((a, b) => b[1] - a[1]).slice(0, n).map(([name, count]) => `${name} ${count}`).join(", ");
+}
+
+/** eBay's own page for the search, newest first, to see everything at once. */
+export const searchLink = (w: Pick<SearchSpec, "query" | "maxTotal">): string =>
+  `https://www.ebay.com/sch/i.html?${new URLSearchParams({ _nkw: w.query, _sop: "10", LH_BIN: "1", _udhi: String(w.maxTotal) })}`;
+
+/** Current Buy It Now matches for a saved search: in range, with the right words, good sellers, and no junk. */
 export async function searchMatches(ebay: BrowseClient, w: SearchSpec): Promise<Found> {
   const { listings, total } = await ebay.search(w.query, {
     sort: "newly_listed",
@@ -146,6 +176,8 @@ export async function searchMatches(ebay: BrowseClient, w: SearchSpec): Promise<
     condition: w.condition,
     buyingOption: "buy_it_now",
     categoryId: w.categoryId,
+    // Asked of eBay too, so a busy seller can't fill the newest 200 and push other listings out of view.
+    excludeSellers: w.excludeSellers,
   });
   const matches = listings
     // With a ZIP set, no quote means pickup only. Without one it just means eBay couldn't work it out.
@@ -153,7 +185,9 @@ export async function searchMatches(ebay: BrowseClient, w: SearchSpec): Promise<
     .map((l) => ({ ...l, total: cents(l.price + (l.shippingCost ?? 0)) }))
     .filter((l) => l.total <= w.maxTotal && l.total >= (w.minTotal ?? 0))
     .filter((l) => !isJunkTitle(l.title, w.query) && !isAccessoryTitle(l.title, w.query) && !w.exclude.some((x) => titleHas(l.title, x)))
-    .filter((l) => (w.mustInclude ?? []).every((x) => titleHas(l.title, x)));
+    .filter((l) => (w.mustInclude ?? []).every((x) => titleHas(l.title, x)))
+    .filter((l) => sellerAllowed(l, w))
+    .filter((l) => !(w.skipMultiOption && l.variationId));
   return { matches, truncated: total > SEARCH_LIMIT, rules: `${SEARCH_RULES}${ebay.hasZip ? "-zip" : ""}` };
 }
 
@@ -171,7 +205,8 @@ export function compareSearch(w: SearchWatch, found: Found, now = Date.now()): W
     if (created < absorbBefore) continue;
     // Listed well before the last check, so it only just came into range (a price cut, say).
     const older = created < Math.max(Date.parse(w.addedAt), previous - DAY_MS);
-    const seller = l.sellerFeedback ? `, seller ${l.sellerFeedback}` : "";
+    const who = [l.seller, l.sellerFeedback].filter(Boolean).join(" ");
+    const seller = who ? `, seller ${who}` : "";
     const price = `${money(l.total)}${l.shippingCost === null ? " + unknown shipping" : " shipped"}`;
     events.push({
       // Only the newest 200 results are fetched. On a bigger search, old listings slide into view
@@ -180,6 +215,21 @@ export function compareSearch(w: SearchWatch, found: Found, now = Date.now()): W
       watchId: w.id,
       text: `${older ? "Now in range" : "New listing"} for "${clip(w.query, 60)}" at ${price}${seller}: ${clip(l.title, 80)}`,
       link: l.link,
+    });
+  }
+  // Past the limit, the cheapest few still alert and the rest become one summary alert.
+  const alerts = events.filter((e) => e.level === "alert");
+  if (alerts.length > MAX_SEARCH_ALERTS) {
+    const extra = alerts.slice(MAX_SEARCH_ALERTS);
+    for (const e of extra) e.level = "info";
+    const listings = fresh.filter((l) => extra.some((e) => e.link === l.link));
+    events.push({
+      level: "alert",
+      watchId: w.id,
+      text:
+        `…and ${extra.length} more new listings for "${clip(w.query, 60)}" (sellers: ${topSellers(listings)}). ` +
+        `If one seller is flooding this search, ask Claude to exclude them from ${w.id}`,
+      link: searchLink(w),
     });
   }
   // Listings still on sale go to the end, so trimming forgets the ones that are long gone.

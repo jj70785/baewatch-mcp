@@ -11,7 +11,7 @@ process.env.TELEGRAM_BOT_TOKEN = "test-token";
 process.env.TELEGRAM_CHAT_ID = "1";
 delete process.env.BAEWATCH_QUIET_HOURS;
 
-const { compareItem, compareSearch, runChecks, searchMatches, fetchState } = require("../dist/watch/check.js");
+const { compareItem, compareSearch, runChecks, searchMatches, fetchState, sellerAllowed, topSellers, MAX_SEARCH_ALERTS } = require("../dist/watch/check.js");
 const store = require("../dist/watch/store.js");
 const { deliverOutbox, isQuiet, toMessages } = require("../dist/watch/notify.js");
 const { readItem } = require("../dist/core/item.js");
@@ -155,7 +155,7 @@ test("listings still on sale are never forgotten", () => {
   const w = search({ seen: steady.map((l) => l.itemId) });
   for (let n = 0; n < 300; n++) {
     const added = Array.from({ length: 5 }, (_, i) => listing(`n${n}-${i}`));
-    assert.equal(compareSearch(w, found(...steady, ...added), NOW).length, 5);
+    assert.equal(compareSearch(w, found(...steady, ...added), NOW).filter((e) => !e.text.startsWith("…")).length, 5);
   }
   assert.equal(w.seen.length, 1000);
 });
@@ -181,6 +181,53 @@ test("search matching: range, words, junk and unquoted shipping", async () => {
   };
   assert.deepEqual(await ids(true), ["1", "8"]);
   assert.deepEqual(await ids(false), ["1", "6", "8"]);
+});
+
+test("seller rules: excluded names in any case, and feedback minimums", async () => {
+  const s = (seller, sellerScore, sellerPercent) => ({ seller, sellerScore, sellerPercent });
+  const spec = { excludeSellers: ["WirelesssDepot"], minSellerFeedback: 50, minSellerPercent: 98 };
+  assert.equal(sellerAllowed(s("wirelesssdepot", 9000, 99), spec), false);
+  assert.equal(sellerAllowed(s("goodguy", 9000, 99.5), spec), true);
+  assert.equal(sellerAllowed(s("newbie", 3, 100), spec), false);
+  assert.equal(sellerAllowed(s("sloppy", 9000, 96.1), spec), false);
+  // Unknown feedback is too little when a minimum is set, but fine when none is.
+  assert.equal(sellerAllowed(s(null, null, null), spec), false);
+  assert.equal(sellerAllowed(s(null, null, null), { excludeSellers: ["x"] }), true);
+  assert.equal(sellerAllowed(s("a", 0, 0), {}), true);
+
+  // eBay is asked to leave the sellers out, and anything it lets through is dropped here too.
+  const listings = [listing(1, { seller: "wirelesssdepot" }), listing(2, { seller: "goodguy", sellerScore: 80, sellerPercent: 99 })];
+  let asked;
+  const r = await searchMatches({ hasZip: true, search: async (_q, o) => ((asked = o), { listings, total: 2 }) }, {
+    query: "S23", maxTotal: 350, condition: "All", exclude: [], excludeSellers: ["wirelesssdepot"], minSellerFeedback: 50,
+  });
+  assert.deepEqual(asked.excludeSellers, ["wirelesssdepot"]);
+  assert.deepEqual(r.matches.map((l) => l.itemId), ["2"]);
+
+  // Listings with a model menu show the cheapest option's price, so they can be skipped.
+  const menu = [listing(1), listing(2, { variationId: "667059576159" })];
+  const pick = (skipMultiOption) =>
+    searchMatches({ hasZip: true, search: async () => ({ listings: menu, total: 2 }) }, { query: "S23", maxTotal: 350, condition: "All", exclude: [], skipMultiOption })
+      .then((x) => x.matches.map((l) => l.itemId));
+  assert.deepEqual(await pick(true), ["1"]);
+  assert.deepEqual(await pick(undefined), ["1", "2"]);
+});
+
+test("a flood of new listings sends a few alerts and one summary", () => {
+  const w = search({ seen: [] });
+  const flood = Array.from({ length: 12 }, (_, i) => listing(`f${i}`, { price: 300 - i, seller: i < 10 ? "wirelesssdepot" : "other" }));
+  const events = compareSearch(w, found(...flood), NOW);
+  const alerts = events.filter((e) => e.level === "alert");
+  assert.equal(alerts.length, MAX_SEARCH_ALERTS + 1);
+  // The cheapest ones are the ones sent.
+  assert.deepEqual(alerts.slice(0, MAX_SEARCH_ALERTS).map((e) => e.link), ["Lf11", "Lf10", "Lf9"]);
+  assert.match(alerts[MAX_SEARCH_ALERTS].text, /^…and 9 more new listings for "MacBook Pro" \(sellers: wirelesssdepot 9\)/);
+  assert.match(alerts[MAX_SEARCH_ALERTS].link, /^https:\/\/www\.ebay\.com\/sch\/i\.html\?_nkw=MacBook\+Pro&/);
+  assert.match(alerts[0].text, /seller other/);
+  assert.equal(events.length, 13);
+  // A few new ones is normal: no summary.
+  assert.equal(compareSearch(search({ seen: [] }), found(listing("a"), listing("b")), NOW).length, 2);
+  assert.equal(topSellers([{ seller: "a" }, { seller: null }, { seller: "a" }]), "a 2, unknown seller 1");
 });
 
 test("only eBay's own 'no such item' counts as gone", async () => {
